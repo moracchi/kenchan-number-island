@@ -1,0 +1,70 @@
+// ゲームの調整はだいたいこのファイルでできる。
+window.KAZU = window.KAZU || {};
+
+KAZU.config = {
+  // 世界の広さ（マス）。広げても、保存ずみの世界はまんなかに引きつがれる。
+  size: 30,
+  height: 44,       // 島の底から空のてっぺんまで
+  ground: 12,       // 平らな地面の高さ
+  seed: 9,
+
+  player: {
+    width: 0.6,
+    height: 1.75,
+    eye: 1.6,
+    eyeSneak: 1.4,
+    walk: 4.4,
+    sprint: 6.2,
+    sneak: 1.6,
+    fly: 8.5,
+    flySprint: 14,
+    jump: 8.6,      // 1.3 マスくらい跳べる
+    gravity: 28,
+    reach: 6,       // 手がとどく距離
+  },
+
+  // iPad のタッチ操作
+  touch: {
+    look: 0.0038,    // なぞったときに向きが変わる速さ
+    slop: 10,        // これ以上ゆびが動いたら「なぞる」とみなす（ピクセル）
+    hold: 0.36,      // ながおしと みなす秒数
+    digRepeat: 0.3,  // おしたまま つぎを こわすまでの秒数
+    reach: 9,        // さわって とどく距離
+  },
+
+  repeatDelay: 0.24, // ボタン押しっぱなしで次をおく・こわすまでの秒数
+  fov: 72,
+  sensitivity: 0.0022,
+};
+
+// 数字ブロック 1〜9。どの動物も「その数」だけ何かを持っている。
+// id は保存データに入るので、あとから番号を変えないこと。
+KAZU.numbers = [
+  { id: 1, name: 'イッカク',     hint: 'つのが 1ぽん',   color: '#86c5e3', ink: '#1f4a66', light: '#e4f4fb' },
+  { id: 2, name: 'ウサギ',       hint: 'みみが 2ほん',   color: '#f3b3c1', ink: '#7c3049', light: '#fff0f1' },
+  { id: 3, name: 'トリケラ',     hint: 'つのが 3ぼん',   color: '#5ea562', ink: '#163f25', light: '#c5e3a8' },
+  { id: 4, name: 'チョウチョ',   hint: 'はねが 4まい',   color: '#8a6cc8', ink: '#2e1c58', light: '#d9c8f5' },
+  { id: 5, name: 'ヒトデ',       hint: 'うでが 5ほん',   color: '#f48a45', ink: '#6d2a0c', light: '#ffd2a3' },
+  { id: 6, name: 'ハチ',         hint: 'あしが 6ぽん',   color: '#f5c531', ink: '#4d3708', light: '#fff0b0' },
+  { id: 7, name: 'テントウムシ', hint: 'ほしが 7つ',     color: '#d63c37', ink: '#3a0f12', light: '#ffc9bd' },
+  { id: 8, name: 'タコ',         hint: 'あしが 8ほん',   color: '#39509e', ink: '#101b45', light: '#a9b8ec' },
+  { id: 9, name: 'キュウビ',     hint: 'しっぽが 9ほん', color: '#a8673a', ink: '#3b1c0a', light: '#f3d6b0' },
+];
+
+// 地形のブロック。id 10〜63 があき番号。
+KAZU.terrain = {
+  GRASS: 10, SOIL: 11, ROCK: 12, TRUNK: 13, LEAF: 14,
+};
+KAZU.terrainInfo = {
+  10: { name: 'しばふ', color: '#8fbf6a' },
+  11: { name: 'つち',   color: '#9a7050' },
+  12: { name: 'いわ',   color: '#8d8f9a' },
+  13: { name: 'みき',   color: '#80583a' },
+  14: { name: 'はっぱ', color: '#4f9466' },
+};
+
+// version.js から呼ばれる
+KAZU.release = function (info) {
+  if (!KAZU.current) KAZU.current = info;
+  else if (info.version !== KAZU.current.version && KAZU.onUpdate) KAZU.onUpdate(info);
+};

@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>けんちゃんのナンバークラフト</title>
+<meta name="claude:search" content="けんちゃんのナンバークラフト。空にうかぶ30×30マスの島で、1〜9の動物ブロックを置いたりこわしたりして遊ぶ、一人称のブロック積みゲーム。iPadのタッチ操作（スティック、ドラッグ、タップ、長押し）とPCのマウス・キーボードに対応。ボクセル、サンドボックス、積み木、知育ゲーム。">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ナンバークラフト">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<style>
+  :root {
+    --ink: #2c2340; --ink-soft: #655b78; --cream: #fff8ea; --cream-2: #f3e6cd; --sun: #f5c531; --sun-deep: #c08d0c;
+    --font: "UD Digi Kyokasho NK-B", "UD デジタル 教科書体 NK-B", "Hiragino Maru Gothic ProN", "BIZ UDPGothic", "Yu Gothic UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #b9d6e2; color: var(--ink); font-family: var(--font); -webkit-user-select: none; user-select: none; }
+  #view { touch-action: none; -webkit-touch-callout: none; position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  :focus-visible { outline: 4px solid #39509e; outline-offset: 3px; }
+
+  /* ---- プレイ中 ---- */
+  .hud { position: fixed; inset: 0; pointer-events: none; opacity: 0; }
+  .playing .hud { opacity: 1; }
+  #aim { position: absolute; left: 50%; top: 50%; width: 20px; height: 20px; margin: -10px; border: 2.5px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(44, 35, 64, .55), inset 0 0 0 1.5px rgba(44, 35, 64, .55); }
+  #aim::after { content: ""; position: absolute; inset: 5.5px; border-radius: 50%; background: #fff; }
+  #shelf { position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(620px, calc(100% - 20px)); }
+  #bar { display: grid; grid-template-columns: repeat(9, 1fr); padding: 0 10px; }
+  .slot { position: relative; text-align: center; padding-bottom: 5px; transition: transform .13s ease-out; }
+  .slot canvas { display: block; width: 88%; margin: 0 auto -9%; filter: drop-shadow(0 2px 1px rgba(44, 35, 64, .35)); transition: transform .13s ease-out; transform-origin: 50% 90%; }
+  .slot b { position: relative; display: inline-block; min-width: 1.6em; margin-top: 12px; font-size: 16px; line-height: 1.6; border-radius: 99px; color: #f3e2c6; }
+  .slot.on canvas { transform: translateY(-10px) scale(1.24); }
+  .slot.on b { background: var(--sun); color: var(--ink); }
+  #shelf::before { content: ""; position: absolute; z-index: -1; left: 0; right: 0; bottom: 0; height: 37px; border-radius: 9px; background: #6d4830; border-top: 5px solid #a67750; box-shadow: 0 4px 0 #452b1c; }
+  #name { position: absolute; left: 50%; bottom: calc(128px + max(14px, env(safe-area-inset-bottom))); transform: translateX(-50%); padding: 5px 18px; border-radius: 99px; background: var(--cream); font-size: 17px; white-space: nowrap; opacity: 0; transition: opacity .2s; }
+  #name b { margin-right: .5em; font-size: 20px; }
+  #name.on { opacity: 1; }
+  #toast { position: fixed; left: 50%; top: calc(16px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 5; padding: 8px 20px; max-width: calc(100% - 32px); border-radius: 14px; background: var(--ink); color: var(--cream); font-size: 17px; text-align: center; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.on { opacity: 1; }
+  #update { position: fixed; left: 16px; top: calc(16px + env(safe-area-inset-top)); z-index: 6; padding: 10px 16px; border: 0; border-radius: 14px; background: var(--sun); text-align: left; font-size: 16px; box-shadow: 0 4px 0 var(--sun-deep); max-width: 300px; }
+  #update b { font-weight: normal; }
+  #update span { display: block; font-size: 14px; }
+
+  /* ---- iPad のボタン ---- */
+  #pad { display: none; }
+  .touch #pad { display: block; }
+  .touch #aim { display: none; }
+  .playing .slot { pointer-events: auto; touch-action: none; }
+  #pad > button, #stick { position: absolute; pointer-events: auto; touch-action: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  #pad > button { display: grid; place-items: center; align-content: center; gap: 1px; padding: 0; border: 0; background: rgba(255, 248, 234, .8); color: var(--ink); font-size: 13px; line-height: 1.2; box-shadow: 0 4px 0 rgba(44, 35, 64, .38); }
+  #pad > button.on { transform: translateY(3px); box-shadow: 0 1px 0 rgba(44, 35, 64, .38); background: var(--cream); }
+  #pad > button.lit { background: var(--sun); }
+  #pad svg { width: 46%; fill: none; stroke: currentColor; stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; }
+  #stick { --low: calc(34px + env(safe-area-inset-bottom)); left: calc(26px + env(safe-area-inset-left)); bottom: var(--low); width: 170px; height: 170px; border-radius: 50%; border: 5px solid rgba(255, 248, 234, .85); background: rgba(44, 35, 64, .2); box-shadow: 0 0 0 1.5px rgba(44, 35, 64, .25); }
+  #stick.run { border-color: var(--sun); }
+  #knob { position: absolute; inset: 50%; width: 76px; height: 76px; margin: -38px; border-radius: 50%; background: #c08a5c; box-shadow: inset 0 4px 0 #dcae82, 0 5px 0 #6d4830; }
+  #jump, #sneak { --low: calc(34px + env(safe-area-inset-bottom)); right: calc(30px + env(safe-area-inset-right)); border-radius: 50%; }
+  #sneak { bottom: var(--low); width: 80px; height: 80px; margin-right: 10px; }
+  #jump { bottom: calc(var(--low) + 98px); width: 100px; height: 100px; }
+  #jump span:last-child, #sneak span:last-child { display: none; }
+  .flying #jump span:first-of-type, .flying #sneak span:first-of-type { display: none; }
+  .flying #jump span:last-child, .flying #sneak span:last-child { display: inline; }
+  #rest, #undo { top: calc(16px + env(safe-area-inset-top)); width: 66px; height: 62px; border-radius: 16px; }
+  #rest { right: calc(18px + env(safe-area-inset-right)); }
+  #undo { right: calc(96px + env(safe-area-inset-right)); }
+  #ring { position: fixed; left: -58px; top: -58px; width: 116px; height: 116px; border-radius: 50%; background: conic-gradient(var(--sun) calc(var(--p) * 360deg), rgba(255, 248, 234, .55) 0); -webkit-mask: radial-gradient(circle, transparent 46px, #000 47px); mask: radial-gradient(circle, transparent 46px, #000 47px); }
+  /* 左右に場所がないとき（縦向きなど）は、たなの上へ */
+  @media (max-width: 1010px) { #stick, #jump, #sneak { --low: calc(136px + env(safe-area-inset-bottom)); } }
+
+  /* ---- タイトル・ひとやすみ ---- */
+  #menu { position: fixed; inset: 0; overflow-y: auto; display: grid; justify-items: center; align-content: space-between; gap: 20px; padding: calc(clamp(18px, 5vh, 52px) + env(safe-area-inset-top)) 16px calc(18px + env(safe-area-inset-bottom)); }
+  .paused #menu { background: rgba(44, 35, 64, .45); }
+  .playing #menu { display: none; }
+  h1 { margin: 0; text-align: center; font-weight: normal; line-height: 1; }
+  h1 .who { display: inline-block; margin-bottom: 12px; padding: 7px 22px 8px; border-radius: 99px; background: var(--ink); color: var(--cream); font-size: clamp(19px, 3.2vw, 30px); }
+  #tiles { display: flex; justify-content: center; gap: clamp(2px, .5vw, 6px); }
+  #tiles span { display: grid; place-items: center; width: clamp(36px, 8.6vw, 82px); aspect-ratio: 1; border-radius: 16%; background: var(--c); color: var(--t); font-size: clamp(26px, 6.4vw, 62px); box-shadow: inset 0 3px 0 rgba(255, 255, 255, .35), 0 clamp(4px, .8vw, 8px) 0 var(--d); }
+  #tiles span:nth-child(odd) { transform: rotate(-2.5deg); }
+  #tiles span:nth-child(3n) { transform: translateY(5px) rotate(2.5deg); }
+  #start { padding: 14px 46px 15px; border: 0; border-radius: 20px; background: var(--sun); font-size: clamp(24px, 3.4vw, 32px); box-shadow: 0 7px 0 var(--sun-deep); transition: transform .08s, box-shadow .08s; }
+  #start:disabled { opacity: .75; cursor: default; }
+  #start:hover:enabled { background: #ffd54d; }
+  #start:active { transform: translateY(5px); box-shadow: 0 2px 0 var(--sun-deep); }
+  .sheet { width: min(980px, 100%); padding: 16px 20px 12px; border-radius: 22px; background: var(--cream); box-shadow: 0 6px 0 rgba(44, 35, 64, .25); }
+  #friends { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 4px; }
+  .friend { display: grid; justify-items: center; align-content: start; padding: 6px 2px 8px; border: 0; border-radius: 14px; background: none; line-height: 1.35; }
+  .friend:hover { background: var(--cream-2); }
+  .friend[aria-pressed=true] { background: #fbe08a; }
+  .friend canvas { width: min(70px, 92%); }
+  .friend strong { font-size: 14px; font-weight: normal; white-space: nowrap; }
+  .friend span { font-size: 12.5px; color: var(--ink-soft); white-space: nowrap; }
+  .touch #keys, body:not(.touch) #touchkeys { display: none; }
+  .help { display: grid; grid-template-columns: repeat(auto-fit, minmax(285px, 1fr)); gap: 5px 18px; margin: 12px 0 0; padding: 12px 4px 0; border-top: 2px dashed var(--cream-2); font-size: 15px; }
+  .help div { display: flex; align-items: center; gap: 8px; }
+  .help dt { flex: none; padding: 1px 9px 2px; border-radius: 7px; background: var(--cream-2); box-shadow: 0 2px 0 #d8c6a3; font-size: 14px; }
+  .help dd { margin: 0; }
+  .foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; margin-top: 12px; min-height: 34px; font-size: 14px; color: var(--ink-soft); }
+  .quiet { min-height: 44px; padding: 5px 14px; border: 2px solid #d8c6a3; border-radius: 10px; background: none; font-size: 14px; }
+  .quiet:hover { background: var(--cream-2); }
+  #confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--ink); }
+  #yes { border-color: #d63c37; color: #a82420; }
+  #fatal { position: fixed; inset: 0; z-index: 9; display: grid; place-content: center; gap: 8px; padding: 24px; background: var(--cream); text-align: center; font-size: 18px; }
+  #fatal code { font-size: 13px; color: var(--ink-soft); }
+  @media (max-width: 760px) {
+    #friends { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .friend canvas { width: 54px; }
+    #shelf::before { height: 33px; }
+    .slot b { font-size: 13px; }
+    #name { bottom: calc(98px + max(14px, env(safe-area-inset-bottom))); }
+  }
+  @media (max-height: 640px) { #menu { align-content: start; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<div class="hud">
+  <div id="aim"></div>
+  <div id="name"></div>
+  <div id="shelf"><div id="bar"></div></div>
+  <div id="pad">
+    <div id="stick" aria-label="あるく"><div id="knob"></div></div>
+    <button id="jump" type="button"><svg viewBox="0 0 24 24"><path d="M5 13l7-7 7 7M12 7v12"/></svg><span>ジャンプ</span><span>うえ</span></button>
+    <button id="sneak" type="button"><svg viewBox="0 0 24 24"><path d="M5 11l7 7 7-7M12 17V5"/></svg><span>しゃがむ</span><span>した</span></button>
+    <button id="undo" type="button"><svg viewBox="0 0 24 24"><path d="M8 4L3.5 8.5 8 13M4 8.5h10a5.5 5.5 0 0 1 0 11H9"/></svg><span>もどす</span></button>
+    <button id="rest" type="button"><svg viewBox="0 0 24 24"><path d="M8.5 5v14M15.5 5v14"/></svg><span>やすむ</span></button>
+    <div id="ring" hidden></div>
+  </div>
+</div>
+
+<main id="menu">
+  <h1 aria-label="けんちゃんのナンバークラフト"><span class="who">けんちゃんの</span><div id="tiles" aria-hidden="true"></div></h1>
+  <button id="start" type="button">はじめる</button>
+  <section class="sheet">
+    <div id="friends"></div>
+    <dl id="touchkeys" class="help">
+      <div><dt>ひだりの まる</dt><dd>あるく・つよく たおすと はしる</dd></div>
+      <div><dt>ゆびで なぞる</dt><dd>まわりを みる</dd></div>
+      <div><dt>トンと さわる</dt><dd>ブロックを おく</dd></div>
+      <div><dt>ながく おす</dt><dd>ブロックを こわす</dd></div>
+      <div><dt>したの たな</dt><dd>ブロックを えらぶ</dd></div>
+      <div><dt>ジャンプ</dt><dd>2かい つづけて おすと とべる</dd></div>
+    </dl>
+    <dl id="keys" class="help">
+      <div><dt>W A S D</dt><dd>あるく（W 2かいで はしる）</dd></div>
+      <div><dt>マウス</dt><dd>まわりを みる</dd></div>
+      <div><dt>ひだりクリック</dt><dd>こわす</dd></div>
+      <div><dt>みぎクリック</dt><dd>おく</dd></div>
+      <div><dt>1〜9・ホイール</dt><dd>ブロックを えらぶ</dd></div>
+      <div><dt>Space</dt><dd>ジャンプ（2かいで とぶ）</dd></div>
+      <div><dt>Shift</dt><dd>しゃがむ・おりる</dd></div>
+      <div><dt>まんなかクリック</dt><dd>おなじ ブロックを もつ</dd></div>
+      <div><dt>Z</dt><dd>ひとつ もどす</dd></div>
+      <div><dt>M</dt><dd>おとを けす・だす</dd></div>
+      <div><dt>E・Esc</dt><dd>ひとやすみ</dd></div>
+    </dl>
+    <div class="foot">
+      <span><span id="version"></span>　<span id="saved"></span></span>
+      <button id="sound" class="quiet" type="button">おと あり</button>
+      <button id="reset" class="quiet" type="button">しまを さいしょから</button>
+      <div id="confirm" hidden>つくったものが ぜんぶ きえるよ。いい？
+        <button id="yes" class="quiet" type="button">けして さいしょから</button>
+        <button id="no" class="quiet" type="button">やめる</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" role="status"></div>
+<button id="update" type="button" hidden>あたらしく なったよ！ <b></b><span></span></button>
+<div id="fatal" hidden>うまく うごかせませんでした。ほかの ブラウザで ためしてね。<code></code></div>
+
+<script>
+  // ?t= をつけて、いつも最新のファイルを読む
+  for (const f of ['config', 'version', 'art', 'world', 'render', 'player', 'audio', 'touch', 'cloud', 'main']) {
+    document.write(`<script src="js/${f}.js?t=${Date.now()}"><\/script>`);
+  }
+</script>
+</body>
+</html>
