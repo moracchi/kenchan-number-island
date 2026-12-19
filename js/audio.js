@@ -43,5 +43,7 @@
     },
     step() { if (on()) noise(0.13, 0.06, 520); },
     toggle() { muted = !muted; return muted; },
+    setMuted(v) { muted = !!v; return muted; },
+    isMuted() { return muted; },
   };
 })();

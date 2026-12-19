@@ -6,11 +6,27 @@
     constructor(world) { this.world = world; this.flying = false; this.spawn(); }
 
     spawn() {
-      const x = Math.floor(this.world.size / 2), z = Math.floor(this.world.size * 0.62);
-      this.pos = [x + 0.5, this.world.top(x, z), z + 0.5];
+      const mid = Math.floor(this.world.size / 2);
+      const tx = mid, tz = Math.min(this.world.size - 1, mid + 4);
+      // 初期地点が穴あきでも無限落下しないよう、近くの地面をらせん状に探す
+      let sx = tx, sz = tz, sy = this.world.top(tx, tz);
+      if (sy === 0) {
+        search:
+        for (let r = 1; r < this.world.size; r++) {
+          for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+            if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+            const nx = tx + dx, nz = tz + dz;
+            if (nx < 0 || nz < 0 || nx >= this.world.size || nz >= this.world.size) continue;
+            const h = this.world.top(nx, nz);
+            if (h > 0) { sx = nx; sz = nz; sy = h; break search; }
+          }
+        }
+      }
+      const noGround = sy === 0;
+      this.pos = [sx + 0.5, noGround ? KAZU.config.ground + 2 : sy, sz + 0.5];
       this.vel = [0, 0, 0];
       this.yaw = 0; this.pitch = -0.08;
-      this.ground = true; this.flying = false; this.sprint = false; this.eye = P.eye; this.walked = 0;
+      this.ground = !noGround; this.flying = noGround; this.sprint = false; this.eye = P.eye; this.walked = 0;
     }
 
     // 目の向き。yaw 0 で北（-z）を見る
@@ -96,6 +112,13 @@
         if (!this.hits([x, y + 1.02, z]) && !this.hits([x + want[0] / go * 0.35, y + 1.02, z + want[1] / go * 0.35])) this.vel[1] = P.jump;
       }
       if (this.flying && this.ground) this.flying = false;
+      // 飛行中に島のずっと外へ出て迷子にならないよう、周囲にゆるやかな空の境界を設ける
+      const margin = 12, maxX = this.world.size + margin, maxY = this.world.height + 24;
+      for (const a of [0, 2]) {
+        if (this.pos[a] < -margin) { this.pos[a] = -margin; if (this.vel[a] < 0) this.vel[a] = 0; }
+        else if (this.pos[a] > maxX) { this.pos[a] = maxX; if (this.vel[a] > 0) this.vel[a] = 0; }
+      }
+      if (this.pos[1] > maxY) { this.pos[1] = maxY; if (this.vel[1] > 0) this.vel[1] = 0; }
       if (this.ground) this.walked += Math.hypot(this.pos[0] - before[0], this.pos[2] - before[2]);
       this.eye += ((sneak ? P.eyeSneak : P.eye) - this.eye) * (1 - Math.exp(-dt * 18));
     }

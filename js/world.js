@@ -21,68 +21,128 @@
       for (let y = H - 1; y >= 0; y--) if (this.get(x, y, z)) return y + 1;
       return 0;
     }
+    // 置かれている動物ブロック（1〜9）の合計数を数える
+    countAnimals() {
+      let n = 0;
+      const a = this.cells;
+      for (let i = 0; i < a.length; i++) {
+        const id = a[i] & 63;
+        if (id >= 1 && id <= 9) n++;
+      }
+      return n;
+    }
 
     // ---- 空にうかぶ島 ----
     generate() {
       this.cells.fill(0);
       const r = KAZU.art.random(C.seed);
-      const grid = Array.from({ length: 64 }, r);
+      // 80×80 全体で模様が周期反復しないよう 16×16 格子でノイズを作る
+      const grid = Array.from({ length: 256 }, r);
       const noise = (x, z) => {
         const xi = Math.floor(x), zi = Math.floor(z), fx = x - xi, fz = z - zi;
-        const s = (t) => t * t * (3 - 2 * t), at = (a, b) => grid[((a & 7) + (b & 7) * 8)];
+        const s = (t) => t * t * (3 - 2 * t), at = (a, b) => grid[((a & 15) + (b & 15) * 16)];
         const a = at(xi, zi) + (at(xi + 1, zi) - at(xi, zi)) * s(fx);
         const b = at(xi, zi + 1) + (at(xi + 1, zi + 1) - at(xi, zi + 1)) * s(fx);
         return a + (b - a) * s(fz);
       };
-      const G = C.ground, mid = (W - 1) / 2;
-      // おく（北がわ）の左右だけ、なだらかな丘。まんなかと手前は平ら
-      const hills = [{ x: 3, z: 4, r: 9, h: 4.6 }, { x: W - 4, z: 2, r: 7, h: 3.2 }];
+      const G = C.ground, mid = (W - 1) / 2, k = W / 80;
+      // 中央は広く平らに保ち（既存30×30セーブの引き継ぎとも段差が出ない）、外周になだらかな丘を配置
+      const hills = [
+        { x: 11 * k, z: 11 * k, r: 16 * k, h: 7.5 }, // 北西のおおきな丘
+        { x: 40 * k, z:  8 * k, r: 15 * k, h: 5.5 }, // 北の丘
+        { x: 68 * k, z: 12 * k, r: 16 * k, h: 6.2 }, // 北東のさくらの丘
+        { x:  9 * k, z: 45 * k, r: 14 * k, h: 4.5 }, // 西の丘
+        { x: 70 * k, z: 46 * k, r: 14 * k, h: 4.2 }, // 東の丘
+        { x: 12 * k, z: 69 * k, r: 15 * k, h: 5.0 }, // 南西のみはらし丘
+        { x: 69 * k, z: 69 * k, r: 13 * k, h: 3.2 }, // 南東のすなば丘
+      ];
+      const sandX = 68 * k, sandZ = 68 * k, sandR = 11 * k;
       for (let z = 0; z < W; z++) for (let x = 0; x < W; x++) {
         let up = 0;
-        for (const q of hills) up = Math.max(up, q.h * (1 - Math.hypot(x - q.x, z - q.z) / q.r));
-        const top = G + Math.max(0, Math.round(up + (up > 0.4 ? noise(x / 3, z / 3) - 0.5 : 0)));
+        for (const q of hills) {
+          const t = Math.max(0, 1 - Math.hypot(x - q.x, z - q.z) / q.r);
+          up = Math.max(up, q.h * t * t * (3 - 2 * t));
+        }
+        const top = G + Math.max(0, Math.round(up + (up > 0.45 ? (noise(x / 3.5, z / 3.5) - 0.5) * 1.4 : 0)));
         // 島の底はまんなかほど深い
         const edge = Math.max(Math.abs(x - mid), Math.abs(z - mid)) / (W / 2);
-        const depth = 3 + (1 - edge * edge) * 6 + noise(x / 2.5 + 3, z / 2.5) * 3.4;
+        const depth = 3 + (1 - edge * edge) * 7 + noise(x / 3.5 + 3, z / 3.5) * 3.4;
         const bottom = Math.max(0, Math.round(G - depth));
+        const distCenter = Math.max(Math.abs(x - mid), Math.abs(z - mid));
+        const isSand = Math.hypot(x - sandX, z - sandZ) < sandR + (noise(x / 4 + 9, z / 4 + 3) - 0.5) * 2.5;
+        const isFlower = !isSand && distCenter > 16 * k && (
+          noise(x / 5.2 + 11, z / 5.2 + 7) > 0.72 ||
+          (x > W * 0.64 && noise(x / 4.2 + 5, z / 4.2 + 2) > 0.66)
+        );
+        const a = this.cells;
         for (let y = bottom; y < top; y++) {
-          this.set(x, y, z, y === top - 1 ? T.GRASS : y >= top - 3 ? T.SOIL : T.ROCK);
+          let id;
+          if (isSand && y >= top - 2) id = T.SAND;
+          else if (y === top - 1) id = isFlower ? T.FLOWER : T.GRASS;
+          else id = y >= top - 3 ? T.SOIL : T.ROCK;
+          a[x + W * (z + W * y)] = id;
         }
       }
-      const k = W / 30;
-      for (const [x, z, h] of [[4, 6, 4], [25, 5, 5], [26, 21, 4], [3, 23, 5]]) this.tree(Math.round(x * k), Math.round(z * k), h);
-      // 9 ひきがならんでおでむかえ
-      const left = Math.floor(W / 2) - 4, row = Math.floor(W * 0.3);
+      // 外周の各地に木とさくら林を配置（中央の建築広場と旧30×30領域にはかぶらない位置）
+      const trees = [
+        [10, 14, 5, T.LEAF], [18, 9, 4, T.LEAF], [33, 9, 5, T.LEAF], [48, 8, 4, T.LEAF],
+        [8, 35, 5, T.LEAF], [14, 53, 4, T.LEAF], [10, 68, 5, T.LEAF], [22, 70, 4, T.LEAF],
+        [38, 72, 4, T.LEAF], [51, 70, 4, T.LEAF], [20, 60, 5, T.LEAF], [60, 60, 4, T.LEAF],
+        [65, 11, 5, T.SAKURA], [72, 18, 4, T.SAKURA], [64, 22, 4, T.SAKURA],
+        [71, 38, 5, T.SAKURA], [66, 51, 4, T.SAKURA],
+      ];
+      for (const [tx, tz, h, leaf] of trees) {
+        const x = Math.max(4, Math.min(W - 5, Math.round(tx * k)));
+        const z = Math.max(4, Math.min(W - 5, Math.round(tz * k)));
+        this.tree(x, z, h, leaf);
+      }
+      // 9 ひきがまんなかの広場でならんでおでむかえ
+      const cMid = Math.floor(W / 2), left = cMid - 4, row = cMid - 5;
       KAZU.numbers.forEach((b, i) => this.set(left + i, this.top(left + i, row), row, b.id, 0));
     }
 
-    tree(x, z, h) {
+    tree(x, z, h, leafId = T.LEAF) {
       const base = this.top(x, z);
       for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
-        if (dx * dx + dy * dy * 1.3 + dz * dz <= 5.4) this.set(x + dx, base + h + dy, z + dz, T.LEAF);
+        if (dx * dx + dy * dy * 1.3 + dz * dz <= 5.4) this.set(x + dx, base + h + dy, z + dz, leafId);
       }
       for (let y = 0; y < h; y++) this.set(x, base + y, z, T.TRUNK);
     }
 
     // ---- 保存 ----
     encode() {
-      const out = [], a = this.cells;
-      for (let i = 0; i < a.length;) {
+      const out = [], a = this.cells, len = a.length;
+      for (let i = 0; i < len;) {
         let n = 1;
-        while (n < 255 && a[i + n] === a[i]) n++;
-        out.push(n, a[i]); i += n;
+        const v = a[i];
+        while (n < 255 && i + n < len && a[i + n] === v) n++;
+        out.push(n, v); i += n;
       }
+      // 大きな配列でも高速・安全に文字列化する
       let s = '';
-      for (const v of out) s += String.fromCharCode(v);
+      for (let i = 0; i < out.length; i += 8192) {
+        s += String.fromCharCode(...out.slice(i, i + 8192));
+      }
       return { size: W, height: H, data: btoa(s) };
     }
     // 広さがちがう世界でも、まんなかを合わせて読みこむ
     decode(saved) {
+      if (!saved || typeof saved.data !== 'string') throw new Error('broken save');
       const s = atob(saved.data), w = saved.size, h = saved.height;
+      if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || s.length % 2 !== 0) {
+        throw new Error('broken save');
+      }
       const old = new Uint8Array(w * w * h);
       let p = 0;
-      for (let i = 0; i < s.length; i += 2) { old.fill(s.charCodeAt(i + 1), p, p + s.charCodeAt(i)); p += s.charCodeAt(i); }
+      for (let i = 0; i < s.length; i += 2) {
+        const count = s.charCodeAt(i);
+        if (p + count > old.length) throw new Error('broken save');
+        old.fill(s.charCodeAt(i + 1), p, p + count);
+        p += count;
+      }
       if (p !== old.length) throw new Error('broken save');
+      // 広さや高さが異なるセーブを重ね読みしても外周に古いゴミが残らないよう初期化する
+      if (w !== W || h !== H) this.generate();
       const off = Math.floor((W - w) / 2);
       for (let y = 0; y < H; y++) for (let z = 0; z < w; z++) for (let x = 0; x < w; x++) {
         if (this.inside(x + off, y, z + off)) this.cells[this.index(x + off, y, z + off)] = y < h ? old[x + w * (z + w * y)] : 0;

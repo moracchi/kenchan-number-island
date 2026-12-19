@@ -3,9 +3,9 @@ window.KAZU = window.KAZU || {};
 
 KAZU.config = {
   // 世界の広さ（マス）。広げても、保存ずみの世界はまんなかに引きつがれる。
-  size: 30,
-  height: 44,       // 島の底から空のてっぺんまで
-  ground: 12,       // 平らな地面の高さ
+  size: 80,
+  height: 64,       // 島の底から空のてっぺんまで（地面から上に 52 マス積める）
+  ground: 12,       // 平らな地面の高さ（既存セーブ互換のため 12 を維持）
   seed: 9,
 
   player: {
@@ -16,11 +16,11 @@ KAZU.config = {
     walk: 4.4,
     sprint: 6.2,
     sneak: 1.6,
-    fly: 8.5,
-    flySprint: 14,
+    fly: 10,
+    flySprint: 18,
     jump: 8.6,      // 1.3 マスくらい跳べる
     gravity: 28,
-    reach: 6,       // 手がとどく距離
+    reach: 7,       // 手がとどく距離
   },
 
   // iPad のタッチ操作
@@ -29,7 +29,7 @@ KAZU.config = {
     slop: 10,        // これ以上ゆびが動いたら「なぞる」とみなす（ピクセル）
     hold: 0.36,      // ながおしと みなす秒数
     digRepeat: 0.3,  // おしたまま つぎを こわすまでの秒数
-    reach: 9,        // さわって とどく距離
+    reach: 10,       // さわって とどく距離
   },
 
   repeatDelay: 0.24, // ボタン押しっぱなしで次をおく・こわすまでの秒数
@@ -54,13 +54,17 @@ KAZU.numbers = [
 // 地形のブロック。id 10〜63 があき番号。
 KAZU.terrain = {
   GRASS: 10, SOIL: 11, ROCK: 12, TRUNK: 13, LEAF: 14,
+  FLOWER: 15, SAKURA: 16, SAND: 17,
 };
 KAZU.terrainInfo = {
-  10: { name: 'しばふ', color: '#8fbf6a' },
-  11: { name: 'つち',   color: '#9a7050' },
-  12: { name: 'いわ',   color: '#8d8f9a' },
-  13: { name: 'みき',   color: '#80583a' },
-  14: { name: 'はっぱ', color: '#4f9466' },
+  10: { name: 'しばふ',       color: '#8fbf6a' },
+  11: { name: 'つち',         color: '#9a7050' },
+  12: { name: 'いわ',         color: '#8d8f9a' },
+  13: { name: 'みき',         color: '#80583a' },
+  14: { name: 'はっぱ',       color: '#4f9466' },
+  15: { name: 'おはなばたけ', color: '#a8cf74' },
+  16: { name: 'さくら',       color: '#f3adc2' },
+  17: { name: 'すな',         color: '#e6d39c' },
 };
 
 // version.js から呼ばれる

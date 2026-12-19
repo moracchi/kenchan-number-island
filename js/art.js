@@ -289,6 +289,47 @@
       for (let i = 0; i < 34; i++) dot(g, ['#5fa674', '#437f58', '#6fb57f', '#4a8a60'][i % 4], r() * 100, r() * 100, 9, 5, r() * 3);
     }),
   };
+  // お花畑の芝生（上面にカラフルな小花を散らす）
+  const flowerLawn = (color, seed) => tile((g) => {
+    g.fillStyle = color; g.fillRect(0, 0, 100, 100);
+    const r = random(seed);
+    for (let i = 0; i < 38; i++) {
+      const x = r() * 100, y = r() * 100;
+      g.globalAlpha = 0.32;
+      line(g, r() > 0.5 ? mix(color, '#ffffff', 0.35) : mix(color, '#2c5a30', 0.35), 1.5, `M${x} ${y} l${(r() - 0.5) * 5} ${-4 - r() * 4}`);
+    }
+    g.globalAlpha = 1;
+    const petals = ['#fff6f0', '#ffe36e', '#f8a5be', '#9fd7f9', '#f7b97e'];
+    for (let i = 0; i < 6; i++) {
+      const fx = 14 + r() * 72, fy = 14 + r() * 72, col = petals[(r() * petals.length) | 0];
+      for (let k = 0; k < 5; k++) {
+        const a = k * Math.PI * 0.4 + r() * 0.2;
+        dot(g, col, fx + Math.cos(a) * 4.4, fy + Math.sin(a) * 4.4, 3.2, 3.2);
+      }
+      dot(g, '#f4ba30', fx, fy, 2.5);
+    }
+  });
+  faces[T.FLOWER] = { top: flowerLawn('#94c56f', 41), topAlt: flowerLawn('#86b863', 42), side: grassSide, bottom: soil };
+  // さくらの葉っぱ（ピンク系のやわらかな重なり）
+  faces[T.SAKURA] = {
+    side: tile((g) => {
+      g.fillStyle = '#f3adc2'; g.fillRect(0, 0, 100, 100);
+      const r = random(53);
+      for (let i = 0; i < 38; i++) dot(g, ['#f9c9d8', '#e690ac', '#ffe3ed', '#eb9db7'][i % 4], r() * 100, r() * 100, 9.5, 5.5, r() * 3);
+    }),
+  };
+  // あたたかな砂ブロック（南東の砂浜・砂場エリア用）
+  faces[T.SAND] = {
+    side: tile((g) => {
+      g.fillStyle = '#e6d39c'; g.fillRect(0, 0, 100, 100);
+      g.globalAlpha = 0.22;
+      for (let y = 14; y < 100; y += 22) {
+        line(g, '#cbb374', 3.2, `M0 ${y} Q25 ${y - 4} 50 ${y} T100 ${y}`);
+      }
+      g.globalAlpha = 1;
+      speckle(g, 67, 28, ['#d4be82', '#f3e7c2', '#c8ae6e'], 1.3, 3.6);
+    }),
+  };
 
   // ---- 画面下のアイコン（ななめから見たブロック） ----
   function icon(id, size) {
