@@ -66,6 +66,19 @@
   #fly-badge { padding: 3px 11px; border-radius: 99px; background: var(--sun); color: var(--ink); font-size: 13px; box-shadow: 0 2px 0 var(--sun-deep); opacity: 0; transform: translateY(-4px); transition: opacity .18s, transform .18s; }
   .playing.flying #fly-badge { opacity: 1; transform: translateY(0); }
 
+  /* ---- プレイ画面の昼⇔夜（そら）切替ボタン ---- */
+  #sky-btn { position: absolute; top: calc(16px + env(safe-area-inset-top)); right: calc(18px + env(safe-area-inset-right)); width: 66px; height: 62px; border: 2px solid var(--cream); border-radius: 16px; padding: 0; display: grid; place-items: center; align-content: center; gap: 1px; font-size: 12px; line-height: 1.15; background: rgba(255, 248, 234, .88); color: var(--ink); box-shadow: 0 4px 0 rgba(44, 35, 64, .36); touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; transition: transform .08s, background .18s, color .18s; }
+  .playing #sky-btn { pointer-events: auto; }
+  .touch #sky-btn { right: calc(174px + env(safe-area-inset-right)); }
+  #sky-btn:active { transform: translateY(3px); box-shadow: 0 1px 0 rgba(44, 35, 64, .36); }
+  #sky-btn svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; display: none; }
+  #sky-btn[data-sky="0"] { background: rgba(255, 248, 234, .9); color: #9c640c; }
+  #sky-btn[data-sky="0"] .ico-day { display: block; stroke: #e39a12; }
+  #sky-btn[data-sky="1"] { background: rgba(255, 198, 146, .92); color: #542818; }
+  #sky-btn[data-sky="1"] .ico-eve { display: block; stroke: #d45824; }
+  #sky-btn[data-sky="2"] { background: rgba(34, 42, 76, .88); color: var(--cream); border-color: rgba(255, 229, 127, .85); }
+  #sky-btn[data-sky="2"] .ico-night { display: block; stroke: #ffe57f; color: #ffe57f; }
+
   /* ---- iPad のボタン ---- */
   #pad { display: none; }
   .touch #pad { display: block; }
@@ -143,6 +156,13 @@
     #map-btn.big { width: 150px; height: 150px; }
     #coords { font-size: 12.5px; gap: 6px; padding: 3px 9px; }
   }
+  @media (max-width: 480px) {
+    #rest, #undo, #sky-btn { width: 56px; height: 54px; font-size: 11px; border-radius: 14px; }
+    #rest { right: calc(10px + env(safe-area-inset-right)); }
+    #undo { right: calc(74px + env(safe-area-inset-right)); }
+    .touch #sky-btn { right: calc(138px + env(safe-area-inset-right)); }
+    #sky-btn svg { width: 23px; height: 23px; }
+  }
   @media (max-height: 640px) { #menu { align-content: start; } }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
 </style>
@@ -162,6 +182,12 @@
     <div id="fly-badge" aria-hidden="true">とんでるよ</div>
   </div>
   <div id="aim"></div>
+  <button id="sky-btn" type="button" data-sky="0" aria-label="そらを かえる" title="そらを かえる（Tキー）">
+    <svg class="ico-day" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
+    <svg class="ico-eve" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17h18M6.5 17a5.5 5.5 0 0 1 11 0M12 6.5v2.5M6.2 9.5l1.7 1.7M17.8 9.5l-1.7 1.7"/></svg>
+    <svg class="ico-night" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.5A7.5 7.5 0 0 1 9.5 4.5a7.5 7.5 0 1 0 10 10z"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg>
+    <span id="sky-btn-label">おひる</span>
+  </button>
   <div id="name"></div>
   <div id="shelf">
     <div id="palette-tabs" role="tablist" aria-label="ブロックの しゅるい">
@@ -199,6 +225,7 @@
       <div><dt>かずブロック</dt><dd>うえを あるくと もっきんが なるよ</dd></div>
       <div><dt>ジャンプ</dt><dd>2かい つづけて おすと とべる</dd></div>
       <div><dt>ひだりうえ</dt><dd>ちず（さわると 拡大）と ざひょう</dd></div>
+      <div><dt>みぎうえの そら</dt><dd>おひる・ゆうがた・ほしぞら きりかえ</dd></div>
     </dl>
     <dl id="keys" class="help">
       <div><dt>W A S D</dt><dd>あるく（W 2かいで はしる）</dd></div>

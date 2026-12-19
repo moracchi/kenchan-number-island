@@ -115,11 +115,15 @@
 
   function build(world, x0, x1, y0, y1, z0, z1) {
     const cells = world.cells;
+    const lightArr = world.light;
     const strideY = W * W;
     const lanternId = KAZU.terrain.LANTERN;
     const getCell = cells
       ? (x, y, z) => (x >= 0 && y >= 0 && z >= 0 && x < W && y < H && z < W ? cells[x + W * (z + W * y)] & 63 : 0)
       : (x, y, z) => world.get(x, y, z);
+    const getLight = lightArr
+      ? (x, y, z) => (x >= 0 && y >= 0 && z >= 0 && x < W && y < H && z < W ? lightArr[x + W * (z + W * y)] : 0)
+      : () => 0;
 
     let vp = 0, ip = 0, vCount = 0;
     for (let y = y0; y < y1; y++) {
@@ -137,15 +141,31 @@
             if (getCell(bx, by, bz)) continue;
             if (vCount + 4 > 65535) continue;
             const layer = layerOf(id, f, dir, x, z), base = vCount;
+            const l0 = getLight(bx, by, bz);
             const verts = F.verts;
             let ao0 = 3, ao1 = 3, ao2 = 3, ao3 = 3;
+            let lv0 = 0, lv1 = 0, lv2 = 0, lv3 = 0;
             for (let i = 0; i < 4; i++) {
               const vt = verts[i];
-              const p = getCell(bx + vt.sx, by + vt.sy, bz + vt.sz) ? 1 : 0;
-              const q = getCell(bx + vt.tx, by + vt.ty, bz + vt.tz) ? 1 : 0;
-              const r = getCell(bx + vt.sx + vt.tx, by + vt.sy + vt.ty, bz + vt.sz + vt.tz) ? 1 : 0;
+              const idP = getCell(bx + vt.sx, by + vt.sy, bz + vt.sz);
+              const idQ = getCell(bx + vt.tx, by + vt.ty, bz + vt.tz);
+              const idR = getCell(bx + vt.sx + vt.tx, by + vt.sy + vt.ty, bz + vt.sz + vt.tz);
+              const p = idP ? 1 : 0, q = idQ ? 1 : 0, r = idR ? 1 : 0;
               const ao = p && q ? 0 : 3 - p - q - r;
-              if (i === 0) ao0 = ao; else if (i === 1) ao1 = ao; else if (i === 2) ao2 = ao; else ao3 = ao;
+              // ほしランタンのあかりを隣接4セルから平均して滑らかなスムースライティングにする
+              let lSum = l0, lCnt = 1;
+              if (lightArr) {
+                if (idP === 0 || idP === lanternId) { lSum += getLight(bx + vt.sx, by + vt.sy, bz + vt.sz); lCnt++; }
+                if (idQ === 0 || idQ === lanternId) { lSum += getLight(bx + vt.tx, by + vt.ty, bz + vt.tz); lCnt++; }
+                if (!(p && q) && (idR === 0 || idR === lanternId)) {
+                  lSum += getLight(bx + vt.sx + vt.tx, by + vt.sy + vt.ty, bz + vt.sz + vt.tz); lCnt++;
+                }
+              }
+              const lv = Math.min(12, Math.round(lSum / lCnt));
+              if (i === 0) { ao0 = ao; lv0 = lv; }
+              else if (i === 1) { ao1 = ao; lv1 = lv; }
+              else if (i === 2) { ao2 = ao; lv2 = lv; }
+              else { ao3 = ao; lv3 = lv; }
               SCRATCH_V[vp++] = x + vt.cx;
               SCRATCH_V[vp++] = y + vt.cy;
               SCRATCH_V[vp++] = z + vt.cz;
@@ -153,10 +173,10 @@
               SCRATCH_V[vp++] = layer;
               SCRATCH_V[vp++] = f;
               SCRATCH_V[vp++] = ao;
-              SCRATCH_V[vp++] = glow;
+              SCRATCH_V[vp++] = glow | (lv << 1);
             }
             vCount += 4;
-            if (ao0 + ao2 < ao1 + ao3) {
+            if ((ao0 + ao2) * 4 + (lv0 + lv2) < (ao1 + ao3) * 4 + (lv1 + lv3)) {
               SCRATCH_I[ip++] = base + 1; SCRATCH_I[ip++] = base + 2; SCRATCH_I[ip++] = base + 3;
               SCRATCH_I[ip++] = base + 1; SCRATCH_I[ip++] = base + 3; SCRATCH_I[ip++] = base;
             } else {
@@ -178,7 +198,7 @@
     block: [`${V}
       layout(location=0) in uvec4 aPosUv; layout(location=1) in uvec4 aMeta;
       uniform mat4 uVP, uModel, uShadowVP;
-      out vec3 vUv; out vec3 vPos; out vec4 vShadow; out float vAo; out float vGlow; flat out int vFace;
+      out vec3 vUv; out vec3 vPos; out vec4 vShadow; out float vAo; out float vGlow; out float vLight; flat out int vFace;
       ${NORMALS}
       const float AO_LUT[4] = float[4](0.46, 0.66, 0.84, 1.0);
       void main() {
@@ -188,12 +208,13 @@
         vFace = int(aMeta.y);
         vAo = AO_LUT[int(min(aMeta.z, 3u))];
         vGlow = float(aMeta.w & 1u);
+        vLight = float((aMeta.w >> 1u) & 15u) / 12.0;
         vPos = p.xyz;
         vShadow = uShadowVP * vec4(p.xyz + NORMALS[vFace] * 0.05, 1.0);
         gl_Position = uVP * p;
       }`, `${V}
       precision highp sampler2DArray; precision highp sampler2DShadow;
-      in vec3 vUv; in vec3 vPos; in vec4 vShadow; in float vAo; in float vGlow; flat in int vFace;
+      in vec3 vUv; in vec3 vPos; in vec4 vShadow; in float vAo; in float vGlow; in float vLight; flat in int vFace;
       uniform sampler2DArray uTiles; uniform sampler2DShadow uShadow;
       uniform mat4 uModel; uniform vec3 uSun, uEye; uniform float uUseShadow, uShadowSize;
       uniform vec3 uSkyAmb, uBounce, uSunCol, uFogCol; uniform vec2 uFog;
@@ -214,8 +235,13 @@
           }
         }
         vec3 amb = mix(uBounce, uSkyAmb, n.y * 0.5 + 0.5);
-        vec3 lit = base * (amb * vAo + uSunCol * d * s * mix(0.75, 1.0, vAo));
-        vec3 c = vGlow > 0.5 ? mix(lit, base * 1.18, 0.86) : lit;
+        vec3 skyLit = amb * vAo + uSunCol * d * s * mix(0.75, 1.0, vAo);
+        float bl = clamp(vLight, 0.0, 1.0);
+        bl = bl * bl * (0.35 + 0.65 * bl);
+        vec3 blockLit = vec3(1.18, 0.84, 0.44) * (bl * mix(0.68, 1.0, vAo));
+        vec3 totalLit = max(skyLit, blockLit) + min(skyLit, blockLit) * 0.24;
+        vec3 lit = base * totalLit;
+        vec3 c = vGlow > 0.5 ? mix(lit, base * 1.18, 0.88) : lit;
         float fog = uUseShadow * (1.0 - exp(-max(distance(vPos, uEye) - uFog.x, 0.0) * uFog.y));
         c = mix(c, uFogCol, fog);
         o = vec4(pow(max(c, vec3(0.0001)), vec3(1.0 / 2.2)), 1.0);
@@ -432,29 +458,22 @@
     }
 
     dirtyAll() { for (const c of this.chunks) c.dirty = true; this.shadowDirty = true; this.shadowForce = true; }
+    // 指定範囲（＋隣接 1 マス）に重なる 3D チャンクだけ再構築対象にする（光源更新にも対応）
+    dirtyBox(x0, y0, z0, x1, y1, z1) {
+      const cx0 = Math.max(0, Math.floor((x0 - 1) / CH)), cx1 = Math.min(NX - 1, Math.floor((x1 + 1) / CH));
+      const cy0 = Math.max(0, Math.floor((y0 - 1) / CH)), cy1 = Math.min(NY - 1, Math.floor((y1 + 1) / CH));
+      const cz0 = Math.max(0, Math.floor((z0 - 1) / CH)), cz1 = Math.min(NZ - 1, Math.floor((z1 + 1) / CH));
+      for (let cy = cy0; cy <= cy1; cy++) for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
+        this.chunks[cx + NX * (cz + NZ * cy)].dirty = true;
+      }
+    }
     // かげりは となりのマスにもひびくので、上下左右 1 マスまわりの 3D チャンクだけ作り直す
     dirtyAt(x, y, z) {
       if (z === undefined) {
-        // 旧呼び出し dirtyAt(x, z) 互換
-        z = y;
-        for (let cy = 0; cy < NY; cy++) for (const dx of [-1, 0, 1]) for (const dz of [-1, 0, 1]) {
-          const cx = Math.floor((x + dx) / CH), cz = Math.floor((z + dz) / CH);
-          if (cx >= 0 && cz >= 0 && cx < NX && cz < NZ) this.chunks[cx + NX * (cz + NZ * cy)].dirty = true;
-        }
+        this.dirtyBox(x, 0, y, x, H - 1, y);
         return;
       }
-      for (const dy of [-1, 0, 1]) {
-        const cy = Math.floor((y + dy) / CH);
-        if (cy < 0 || cy >= NY) continue;
-        for (const dz of [-1, 0, 1]) {
-          const cz = Math.floor((z + dz) / CH);
-          if (cz < 0 || cz >= NZ) continue;
-          for (const dx of [-1, 0, 1]) {
-            const cx = Math.floor((x + dx) / CH);
-            if (cx >= 0 && cx < NX) this.chunks[cx + NX * (cz + NZ * cy)].dirty = true;
-          }
-        }
-      }
+      this.dirtyBox(x, y, z, x, y, z);
     }
 
     // ---- こわしたときのかけら ----

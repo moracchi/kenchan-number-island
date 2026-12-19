@@ -1,21 +1,138 @@
 // 世界のデータ。1 マス = 1 バイト（下位 6 ビットがブロック id、上位 2 ビットが顔の向き）。
 (() => {
   const C = KAZU.config, T = KAZU.terrain;
-  const W = C.size, H = C.height;
+  const W = C.size, H = C.height, STRIDE_Y = W * W;
+  const LIGHT_MAX = 13; // ほしランタンの最大光量（周囲の空気へ 12→11→…→1 と広がる）
+  const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
   class World {
     constructor() {
       this.size = W; this.height = H;
       this.cells = new Uint8Array(W * W * H);
+      this.light = new Uint8Array(W * W * H);
       this.generate();
     }
     index(x, y, z) { return x + W * (z + W * y); }
     inside(x, y, z) { return x >= 0 && y >= 0 && z >= 0 && x < W && y < H && z < W; }
     get(x, y, z) { return this.inside(x, y, z) ? this.cells[this.index(x, y, z)] & 63 : 0; }
+    getLight(x, y, z) { return this.inside(x, y, z) ? this.light[this.index(x, y, z)] : 0; }
     dir(x, y, z) { return this.inside(x, y, z) ? this.cells[this.index(x, y, z)] >> 6 : 0; }
     raw(x, y, z) { return this.inside(x, y, z) ? this.cells[this.index(x, y, z)] : 0; }
     setRaw(x, y, z, v) { if (this.inside(x, y, z)) this.cells[this.index(x, y, z)] = v; }
     set(x, y, z, id, dir = 0) { this.setRaw(x, y, z, id | (dir << 6)); }
+
+    // ---- ほしランタンのブロック光源（BFS による光伝播） ----
+    rebuildLight() {
+      const cells = this.cells, light = this.light, len = cells.length, lantern = T.LANTERN;
+      light.fill(0);
+      const q = [];
+      for (let i = 0; i < len; i++) {
+        if ((cells[i] & 63) === lantern) {
+          light[i] = LIGHT_MAX;
+          q.push(i);
+        }
+      }
+      for (let head = 0; head < q.length; head++) {
+        const idx = q[head], lv = light[idx];
+        if (lv <= 1) continue;
+        const y = (idx / STRIDE_Y) | 0, rem = idx - y * STRIDE_Y;
+        const z = (rem / W) | 0, x = rem - z * W;
+        const nextLv = lv - 1;
+        for (let d = 0; d < 6; d++) {
+          const nx = x + DIRS[d][0], ny = y + DIRS[d][1], nz = z + DIRS[d][2];
+          if (nx < 0 || ny < 0 || nz < 0 || nx >= W || ny >= H || nz >= W) continue;
+          const nIdx = nx + W * (nz + W * ny);
+          if ((cells[nIdx] & 63) === 0 && light[nIdx] < nextLv) {
+            light[nIdx] = nextLv;
+            q.push(nIdx);
+          }
+        }
+      }
+    }
+
+    // 1 マス変更時の増分ライト更新。光が変わった範囲ボックスを返す（チャンク再構築用）
+    updateLightAt(x, y, z, oldId, newId) {
+      let x0 = x, y0 = y, z0 = z, x1 = x, y1 = y, z1 = z;
+      if (!this.inside(x, y, z)) return { x0, y0, z0, x1, y1, z1 };
+      const cells = this.cells, light = this.light, lantern = T.LANTERN;
+      const idx = this.index(x, y, z);
+      const addQ = [], remQ = [];
+      const mark = (px, py, pz) => {
+        if (px < x0) x0 = px; if (px > x1) x1 = px;
+        if (py < y0) y0 = py; if (py > y1) y1 = py;
+        if (pz < z0) z0 = pz; if (pz > z1) z1 = pz;
+      };
+
+      if (newId === lantern) {
+        light[idx] = LIGHT_MAX;
+        addQ.push(idx);
+      } else if (oldId === lantern) {
+        const prev = light[idx];
+        light[idx] = 0;
+        if (prev > 0) remQ.push(idx, prev);
+      } else if (oldId === 0 && newId !== 0) {
+        // 光が通っていた空気に不透明ブロックを置いた場合、その光を遮断する
+        const prev = light[idx];
+        if (prev > 0) {
+          light[idx] = 0;
+          remQ.push(idx, prev);
+        }
+      } else if (oldId !== 0 && newId === 0) {
+        // 壁を壊して空気にした場合、隣接セルから光を取り込む
+        let best = 0;
+        for (let d = 0; d < 6; d++) {
+          const nx = x + DIRS[d][0], ny = y + DIRS[d][1], nz = z + DIRS[d][2];
+          if (nx < 0 || ny < 0 || nz < 0 || nx >= W || ny >= H || nz >= W) continue;
+          const nl = light[nx + W * (nz + W * ny)];
+          if (nl > best) best = nl;
+        }
+        if (best > 1) {
+          light[idx] = best - 1;
+          addQ.push(idx);
+        }
+      }
+
+      // 減光 BFS（消えた光源の範囲を 0 にしつつ、別の光源境界を addQ へ積む）
+      for (let head = 0; head < remQ.length; head += 2) {
+        const cIdx = remQ[head], oldVal = remQ[head + 1];
+        const cy = (cIdx / STRIDE_Y) | 0, rem = cIdx - cy * STRIDE_Y;
+        const cz = (rem / W) | 0, cx = rem - cz * W;
+        mark(cx, cy, cz);
+        for (let d = 0; d < 6; d++) {
+          const nx = cx + DIRS[d][0], ny = cy + DIRS[d][1], nz = cz + DIRS[d][2];
+          if (nx < 0 || ny < 0 || nz < 0 || nx >= W || ny >= H || nz >= W) continue;
+          const nIdx = nx + W * (nz + W * ny);
+          const nVal = light[nIdx];
+          if (nVal === 0) continue;
+          if (nVal < oldVal && (cells[nIdx] & 63) !== lantern) {
+            light[nIdx] = 0;
+            remQ.push(nIdx, nVal);
+          } else if (nVal >= oldVal) {
+            addQ.push(nIdx);
+          }
+        }
+      }
+
+      // 増光 BFS（新しい光源や再流入境界から周囲の空気へ光を広げる）
+      for (let head = 0; head < addQ.length; head++) {
+        const cIdx = addQ[head], lv = light[cIdx];
+        const cy = (cIdx / STRIDE_Y) | 0, rem = cIdx - cy * STRIDE_Y;
+        const cz = (rem / W) | 0, cx = rem - cz * W;
+        mark(cx, cy, cz);
+        if (lv <= 1) continue;
+        const nextLv = lv - 1;
+        for (let d = 0; d < 6; d++) {
+          const nx = cx + DIRS[d][0], ny = cy + DIRS[d][1], nz = cz + DIRS[d][2];
+          if (nx < 0 || ny < 0 || nz < 0 || nx >= W || ny >= H || nz >= W) continue;
+          const nIdx = nx + W * (nz + W * ny);
+          if ((cells[nIdx] & 63) === 0 && light[nIdx] < nextLv) {
+            light[nIdx] = nextLv;
+            addQ.push(nIdx);
+          }
+        }
+      }
+      return { x0, y0, z0, x1, y1, z1 };
+    }
     // その列でいちばん上のブロックの、すぐ上の高さ
     top(x, z) {
       for (let y = H - 1; y >= 0; y--) if (this.get(x, y, z)) return y + 1;
@@ -99,6 +216,7 @@
       // 9 ひきがまんなかの広場でならんでおでむかえ
       const cMid = Math.floor(W / 2), left = cMid - 4, row = cMid - 5;
       KAZU.numbers.forEach((b, i) => this.set(left + i, this.top(left + i, row), row, b.id, 0));
+      this.rebuildLight();
     }
 
     tree(x, z, h, leafId = T.LEAF) {
@@ -181,6 +299,7 @@
       for (let y = 0; y < H; y++) for (let z = 0; z < w; z++) for (let x = 0; x < w; x++) {
         if (this.inside(x + off, y, z + off)) this.cells[this.index(x + off, y, z + off)] = y < h ? old[x + w * (z + w * y)] : 0;
       }
+      this.rebuildLight();
       return off;
     }
 

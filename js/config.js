@@ -65,7 +65,7 @@ KAZU.nature = [
   { id: 15, name: 'おはなばたけ', hint: 'はなが さくよ',     color: '#a8cf74' },
   { id: 16, name: 'さくら',       hint: 'ピンクの はなびら', color: '#f3adc2' },
   { id: 17, name: 'すな',         hint: 'さらさら すな',     color: '#e6d39c' },
-  { id: 18, name: 'ほしランタン', hint: 'よるも ピカッと',   color: '#ffe57f', glow: true },
+  { id: 18, name: 'ほしランタン', hint: 'まわりも ピカッと', color: '#ffe57f', glow: true },
 ];
 KAZU.terrainInfo = Object.fromEntries(KAZU.nature.map((b) => [b.id, b]));
 

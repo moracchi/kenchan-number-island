@@ -380,8 +380,9 @@
     undo.push({ cell: [x, y, z], before });
     if (undo.length > 300) undo.shift();
     world.setRaw(x, y, z, value);
+    const box = world.updateLightAt(x, y, z, before & 63, value & 63);
     worldDirty = true;
-    renderer.dirtyAt(x, y, z);
+    renderer.dirtyBox(box.x0, box.y0, box.z0, box.x1, box.y1, box.z1);
     updateMapCell(x, z);
     saveSoon();
   }
@@ -425,8 +426,9 @@
     if (!u) return toast('もどせる ものが ないよ');
     const now = world.get(...u.cell);
     world.setRaw(...u.cell, u.before);
+    const box = world.updateLightAt(u.cell[0], u.cell[1], u.cell[2], now, u.before & 63);
     worldDirty = true;
-    renderer.dirtyAt(u.cell[0], u.cell[1], u.cell[2]);
+    renderer.dirtyBox(box.x0, box.y0, box.z0, box.x1, box.y1, box.z1);
     updateMapCell(u.cell[0], u.cell[2]);
     if (now && !u.before) renderer.burst(u.cell, now, 10);
     // 置いたのを取り消したときは壊す音、壊したのを戻したときは置く音を鳴らす
@@ -446,6 +448,11 @@
     renderer.setSky(skyIndex);
     const label = KAZU.skies[skyIndex].name;
     $('sky').textContent = 'そら: ' + label;
+    const skyBtn = $('sky-btn');
+    if (skyBtn) {
+      skyBtn.setAttribute('data-sky', String(skyIndex));
+      $('sky-btn-label').textContent = label;
+    }
     savePrefs();
     if (announce) toast(`そらを「${label}」に かえたよ`);
   }
@@ -618,6 +625,11 @@
   const mute = () => { $('sound').textContent = KAZU.audio.toggle() ? 'おと なし' : 'おと あり'; savePrefs(); };
   $('sound').onclick = mute;
   $('sky').onclick = () => applySky(skyIndex + 1, true);
+  $('sky-btn').addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    applySky(skyIndex + 1, true);
+    e.currentTarget.blur();
+  });
   $('coords-btn').onclick = () => applyCoords(!showCoords, true);
   $('stepmusic-btn').onclick = () => applyStepMusic(!stepMusic, true);
   $('home').onclick = () => { goHome(); start(); };
