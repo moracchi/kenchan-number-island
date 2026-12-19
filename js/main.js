@@ -2,21 +2,32 @@
 (() => {
   const C = KAZU.config, $ = (id) => document.getElementById(id);
   const canvas = $('view'), SAVE = 'kenchan-number-craft.v1', PREFS = 'kenchan-number-craft.prefs.v1';
+  const IDB_NAME = 'kenchan-number-craft-db', IDB_STORE = 'worlds', IDB_KEY = 'main';
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   let world, player, renderer;
-  let playing = false, started = false, slot = 0, pendingUpdate = null, skyIndex = 0;
+  let playing = false, started = false, slot = 0, palette = 0, pendingUpdate = null, skyIndex = 0;
+  let showCoords = true, stepMusic = true;
   let wanted = false, everLocked = false, dragMode = false, drag = null;
   let touch, touchMode = matchMedia('(pointer: coarse)').matches, flyShown = false, lost = false;
   let swing = 1, raise = 1, fovNow = C.fov, stepped = 0, target = null, orbit = 0.5;
+  let lastStepKey = '', lastCoordKey = '', ceilingToastAt = -10000, frameErrors = 0;
   const keys = new Set(), tapped = { Space: -1000, KeyW: -1000 }, buttons = { 0: 0, 2: 0 }, undo = [];
+  const iconCache = {};
 
-  // ---- 設定（おと・そら）の保存 ----
+  const activeItems = () => (palette === 0 ? KAZU.numbers : KAZU.nature);
+  const selectedItem = () => activeItems()[slot] || activeItems()[0];
+
+  // ---- 設定（おと・そら・ざひょう・おんがくステップ）の保存 ----
   function loadPrefs() {
     try { return JSON.parse(localStorage.getItem(PREFS) || '{}'); } catch (_) { return {}; }
   }
   function savePrefs() {
-    try { localStorage.setItem(PREFS, JSON.stringify({ muted: KAZU.audio.isMuted(), sky: skyIndex })); } catch (_) {}
+    try {
+      localStorage.setItem(PREFS, JSON.stringify({
+        muted: KAZU.audio.isMuted(), sky: skyIndex, coords: showCoords, stepMusic,
+      }));
+    } catch (_) {}
   }
 
   // ---- お知らせ ----
@@ -24,6 +35,67 @@
   function toast(text, seconds = 2.4) {
     $('toast').textContent = text; $('toast').classList.add('on');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('on'), seconds * 1000);
+  }
+
+  // ---- IndexedDB フォールバック（大量ブロック配置で localStorage が満杯でも保存を守る） ----
+  let idbPromise = null;
+  function openIdb() {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise((resolve) => {
+      try {
+        if (!window.indexedDB) return resolve(null);
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (_) { resolve(null); }
+    });
+    return idbPromise;
+  }
+  async function idbSave(data) {
+    try {
+      const db = await openIdb();
+      if (!db) return false;
+      return await new Promise((resolve) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(data, IDB_KEY);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = tx.onabort = () => resolve(false);
+      });
+    } catch (_) { return false; }
+  }
+  async function idbLoad() {
+    try {
+      const db = await openIdb();
+      if (!db) return null;
+      return await new Promise((resolve) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    } catch (_) { return null; }
+  }
+
+  // ---- 座標表示（マイクラ風 X / Y / Z + 方角） ----
+  const elCx = $('cx'), elCy = $('cy'), elCz = $('cz'), elCdir = $('cdir');
+  function updateCoords() {
+    if (!showCoords || !player) return;
+    const x = Math.floor(player.pos[0]);
+    const y = Math.floor(player.pos[1]);
+    const z = Math.floor(player.pos[2]);
+    const dir = player.compass();
+    const key = `${x}|${y}|${z}|${dir}`;
+    if (key === lastCoordKey) return;
+    lastCoordKey = key;
+    elCx.textContent = String(x);
+    elCy.textContent = String(y);
+    elCz.textContent = String(z);
+    elCdir.textContent = dir;
+    elCy.classList.toggle('high', y >= world.height - 4);
   }
 
   // ---- ミニマップ（広い島で迷わないための上空マップ） ----
@@ -43,9 +115,10 @@
   function updateMapCell(x, z, flush = true) {
     if (x < 0 || z < 0 || x >= world.size || z >= world.size) return;
     const d = mapImg.data, idx = (z * world.size + x) * 4;
+    const cells = world.cells, W = world.size, strideY = W * W, col = z * W + x;
     let id = 0, topY = -1;
     for (let y = world.height - 1; y >= 0; y--) {
-      id = world.get(x, y, z);
+      id = cells[y * strideY + col] & 63;
       if (id) { topY = y; break; }
     }
     if (!id) {
@@ -55,7 +128,7 @@
       // 丘の高さや市松模様がひと目で分かるように少しだけ明暗をつける
       const elev = Math.max(-18, Math.min(26, (topY - (C.ground - 1)) * 4.5));
       const check = id === KAZU.terrain.GRASS && ((x + z) & 1) ? -8 : 0;
-      const shift = id <= 9 ? 10 : elev + check;
+      const shift = id <= 9 || id === KAZU.terrain.LANTERN ? 10 : elev + check;
       d[idx] = Math.max(0, Math.min(255, r + shift));
       d[idx + 1] = Math.max(0, Math.min(255, g + shift));
       d[idx + 2] = Math.max(0, Math.min(255, b + shift));
@@ -98,20 +171,45 @@
   }
 
   // ---- 保存 ----
-  // 端末とクラウドの両方に入れる。savedAt が新しいほうを「つづき」として使う
-  // ワールド未変更時は RLE エンコード結果を使い回し、広い島でも定期保存の引っかかりを防ぐ
-  let saveTimer, saveBroken = false, savedAt = 0, latest = null;
+  // 端末（localStorage + 大容量時の IndexedDB）とクラウドに保存。savedAt が新しいほうを「つづき」として使う
+  let saveTimer, saveWarned = false, savedAt = 0, latest = null;
   let worldDirty = true, encodedWorld = null, lastPoseKey = '';
-  const poseKey = () => `${slot}|${player.pos.map((v) => v.toFixed(2)).join(',')}|${player.yaw.toFixed(2)}|${player.pitch.toFixed(2)}|${player.flying ? 1 : 0}`;
-  const store = (data) => {
-    try { localStorage.setItem(SAVE, JSON.stringify(data)); } catch (e) {
-      if (!saveBroken && !KAZU.cloud.available()) toast('この ブラウザでは ほぞん できないみたい', 5);
-      saveBroken = true;
+  const poseKey = () => `${palette}:${slot}|${player.pos.map((v) => v.toFixed(2)).join(',')}|${player.yaw.toFixed(2)}|${player.pitch.toFixed(2)}|${player.flying ? 1 : 0}`;
+  function store(data, mirrorIdb = false) {
+    let json = '';
+    try { json = JSON.stringify(data); } catch (_) { return; }
+    let ok = false;
+    try {
+      localStorage.setItem(SAVE, json);
+      ok = true;
+    } catch (_) {
+      // 容量不足時は古い壊れバックアップを削除して一度だけ再試行
+      try {
+        localStorage.removeItem(SAVE + '.broken');
+        localStorage.setItem(SAVE, json);
+        ok = true;
+      } catch (__) { ok = false; }
     }
-  };
+    if (ok) {
+      saveWarned = false;
+      // 大きなワールドや明示保存時は IndexedDB にもミラー保存しておく
+      if (mirrorIdb || json.length > 90000) idbSave(data);
+      return;
+    }
+    // localStorage が満杯のときは IndexedDB へフォールバック保存
+    idbSave(data).then((idbOk) => {
+      if (idbOk) {
+        saveWarned = false;
+      } else if (!saveWarned && !KAZU.cloud.available()) {
+        saveWarned = true;
+        toast('ほぞん できないみたい（あきようりょうを かくにんしてね）', 5);
+      }
+    });
+  }
   function save(now) {
     clearTimeout(saveTimer); saveTimer = null;
     if (!started) return; // タイトルを見ただけでは、保存を新しくしない
+    player.sanitize();
     const key = poseKey();
     if (!now && !worldDirty && key === lastPoseKey) return;
     if (worldDirty || !encodedWorld) {
@@ -121,8 +219,8 @@
     const p = player;
     savedAt = Date.now();
     lastPoseKey = key;
-    latest = { v: 1, savedAt, world: encodedWorld, slot, player: { pos: [...p.pos], yaw: p.yaw, pitch: p.pitch, flying: p.flying } };
-    store(latest); KAZU.cloud.push(latest, now === true);
+    latest = { v: 1, savedAt, world: encodedWorld, slot, palette, player: { pos: [...p.pos], yaw: p.yaw, pitch: p.pitch, flying: p.flying } };
+    store(latest, now === true); KAZU.cloud.push(latest, now === true);
   }
   const saveSoon = () => { saveTimer ??= setTimeout(save, 800); };
   function load() {
@@ -130,25 +228,49 @@
     try { text = localStorage.getItem(SAVE); } catch (e) { return false; }
     return text ? adopt(text) : false;
   }
-  function adopt(text) {
+  function adoptObject(s, rawText) {
     try {
-      const s = JSON.parse(text), off = world.decode(s.world);
-      slot = s.slot ?? 0; savedAt = s.savedAt ?? 1; latest = s;
-      // サイズ拡張で引き継いだ場合は新サイズでエンコードし直せるよう dirty にする
-      worldDirty = s.world.size !== world.size || s.world.height !== world.height;
+      if (!s || typeof s !== 'object') throw new Error('broken save');
+      const off = world.decode(s.world);
+      palette = s.palette === 1 ? 1 : 0;
+      slot = Number.isInteger(s.slot) && s.slot >= 0 && s.slot < 9 ? s.slot : 0;
+      savedAt = Number.isFinite(s.savedAt) ? s.savedAt : 1;
+      latest = s;
+      // サイズ拡張や旧 RLE から引き継いだ場合は次回保存時に新形式で書き直せるよう dirty にする
+      worldDirty = s.world.size !== world.size || s.world.height !== world.height || s.world.codec !== 'packbits';
       encodedWorld = worldDirty ? null : s.world;
-      if (s.player) {
-        const { pos, yaw, pitch, flying } = s.player;
-        Object.assign(player, { pos: [pos[0] + off, pos[1], pos[2] + off], yaw, pitch, flying });
+      // プレイヤー座標だけ壊れていてもワールド自体は消さずに安全に復帰する
+      const sp = s.player;
+      if (sp && Array.isArray(sp.pos) && sp.pos.length === 3 && sp.pos.every(Number.isFinite)) {
+        Object.assign(player, {
+          pos: [sp.pos[0] + off, sp.pos[1], sp.pos[2] + off],
+          yaw: Number.isFinite(sp.yaw) ? sp.yaw : 0,
+          pitch: Number.isFinite(sp.pitch) ? sp.pitch : -0.08,
+          flying: !!sp.flying,
+        });
+        player.sanitize();
         player.unstick();
+      } else {
+        player.spawn();
       }
       stepped = player.walked;
+      lastStepKey = '';
+      lastCoordKey = '';
       lastPoseKey = poseKey();
       return true;
     } catch (e) {
       // 読めないデータは消さずに別の名前でとっておく
-      try { localStorage.setItem(SAVE + '.broken', text); } catch (_) {}
-      world.generate(); player.spawn(); stepped = 0; worldDirty = true; encodedWorld = null;
+      if (rawText) try { localStorage.setItem(SAVE + '.broken', rawText); } catch (_) {}
+      world.generate(); player.spawn(); stepped = 0; lastStepKey = ''; lastCoordKey = '';
+      worldDirty = true; encodedWorld = null;
+      return false;
+    }
+  }
+  function adopt(text) {
+    try { return adoptObject(JSON.parse(text), text); } catch (_) {
+      try { localStorage.setItem(SAVE + '.broken', text); } catch (__) {}
+      world.generate(); player.spawn(); stepped = 0; lastStepKey = ''; lastCoordKey = '';
+      worldDirty = true; encodedWorld = null;
       return false;
     }
   }
@@ -158,21 +280,61 @@
     if (el) el.textContent = `かずブロック ${world.countAnimals()}こ`;
   }
 
-  // ---- 画面下のたな・なかまのカード ----
-  function buildUi() {
-    const bar = $('bar'), friends = $('friends');
-    KAZU.numbers.forEach((b, i) => {
+  // ---- 画面下のたな・パレット切替・なかまのカード ----
+  function getIconCanvas(id, size) {
+    const k = `${id}_${size}`;
+    if (!iconCache[k]) iconCache[k] = KAZU.art.icon(id, size);
+    return iconCache[k];
+  }
+  function renderBar() {
+    const bar = $('bar');
+    bar.innerHTML = '';
+    activeItems().forEach((b, i) => {
       const s = document.createElement('div');
-      s.className = 'slot'; s.append(KAZU.art.icon(b.id, 112));
-      s.insertAdjacentHTML('beforeend', `<b>${b.id}</b>`);
-      s.addEventListener('pointerdown', (e) => { e.preventDefault(); select(i); });
+      s.className = 'slot' + (i === slot ? ' on' : '');
+      s.title = b.name;
+      s.append(getIconCanvas(b.id, 112));
+      s.insertAdjacentHTML('beforeend', `<b>${i + 1}</b>`);
+      s.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); select(i); });
       bar.append(s);
+    });
+  }
+  function syncPaletteTabs() {
+    for (const p of [0, 1]) {
+      const on = palette === p;
+      $('pal-' + p).classList.toggle('on', on);
+      $('pal-' + p).setAttribute('aria-selected', String(on));
+      $('menu-pal-' + p).classList.toggle('on', on);
+      $('menu-pal-' + p).setAttribute('aria-selected', String(on));
+    }
+    $('friends').hidden = palette !== 0;
+    $('nature-friends').hidden = palette !== 1;
+  }
+  function switchPalette(p, announce = false) {
+    const next = p ? 1 : 0;
+    palette = next;
+    syncPaletteTabs();
+    renderBar();
+    select(slot, !announce);
+    if (announce) toast(palette === 0 ? '「1〜9 かず」ブロックに きりかえたよ' : '「しぜん・ひかり」ブロックに きりかえたよ', 1.8);
+  }
+  function buildUi() {
+    const friends = $('friends'), natureFriends = $('nature-friends');
+    KAZU.numbers.forEach((b, i) => {
       const f = document.createElement('button');
       f.type = 'button'; f.className = 'friend';
       f.append(KAZU.art.icon(b.id, 128));
       f.insertAdjacentHTML('beforeend', `<strong>${b.id} ${b.name}</strong><span>${b.hint}</span>`);
-      f.onclick = () => { KAZU.audio.wake(); KAZU.audio.place(b.id); select(i); };
+      f.onclick = () => { KAZU.audio.wake(); KAZU.audio.place(b.id); if (palette !== 0) switchPalette(0, false); select(i); };
       friends.append(f);
+    });
+    KAZU.nature.forEach((b, i) => {
+      const f = document.createElement('button');
+      f.type = 'button'; f.className = 'friend';
+      f.append(KAZU.art.icon(b.id, 128));
+      f.insertAdjacentHTML('beforeend', `<strong>${b.name}</strong><span>${b.hint}</span>`);
+      f.onclick = () => { KAZU.audio.wake(); KAZU.audio.place(b.id); if (palette !== 1) switchPalette(1, false); select(i); };
+      natureFriends.append(f);
     });
     [...'ナンバークラフト'].forEach((ch, i) => {
       const t = document.createElement('span'), b = KAZU.numbers[i];
@@ -180,15 +342,25 @@
       $('tiles').append(t);
     });
     $('version').textContent = `バージョン ${KAZU.current.version}（${C.size}×${C.size}）`;
+    for (const p of [0, 1]) {
+      $('pal-' + p).addEventListener('pointerdown', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (palette !== p) switchPalette(p, true);
+      });
+      $('menu-pal-' + p).onclick = () => switchPalette(p, false);
+    }
+    syncPaletteTabs();
+    renderBar();
   }
   let nameTimer;
   function select(i, quiet) {
     slot = (i + 9) % 9; raise = 1;
     [...$('bar').children].forEach((e, k) => e.classList.toggle('on', k === slot));
-    [...$('friends').children].forEach((e, k) => e.setAttribute('aria-pressed', k === slot));
+    [...$('friends').children].forEach((e, k) => e.setAttribute('aria-pressed', String(palette === 0 && k === slot)));
+    [...$('nature-friends').children].forEach((e, k) => e.setAttribute('aria-pressed', String(palette === 1 && k === slot)));
     if (quiet) return;
-    const b = KAZU.numbers[slot];
-    $('name').innerHTML = `<b>${b.id} ${b.name}</b> ${b.hint}`;
+    const b = selectedItem();
+    $('name').innerHTML = palette === 0 ? `<b>${b.id} ${b.name}</b> ${b.hint}` : `<b>${b.name}</b> ${b.hint}`;
     $('name').classList.add('on');
     clearTimeout(nameTimer); nameTimer = setTimeout(() => $('name').classList.remove('on'), 1800);
   }
@@ -198,14 +370,18 @@
   const cast = (ray) => world.cast(player.eyePos(), ray ?? player.dir(), ray ? C.touch.reach : C.player.reach);
   const rayAt = (x, y) => {
     const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (w <= 0 || h <= 0) return player.dir();
     return player.rayDir(x / w * 2 - 1, 1 - y / h * 2, fovNow, w / h);
   };
   function change([x, y, z], value) {
-    undo.push({ cell: [x, y, z], before: world.raw(x, y, z) });
+    if (!world.inside(x, y, z)) return;
+    const before = world.raw(x, y, z);
+    if (before === value) return;
+    undo.push({ cell: [x, y, z], before });
     if (undo.length > 300) undo.shift();
     world.setRaw(x, y, z, value);
     worldDirty = true;
-    renderer.dirtyAt(x, z);
+    renderer.dirtyAt(x, y, z);
     updateMapCell(x, z);
     saveSoon();
   }
@@ -220,17 +396,29 @@
     if (!h) return;
     const c = h.cell.map((v, i) => v + h.normal[i]);
     if (h.normal.every((v) => !v)) return;
-    if (c[1] >= world.height) return toast('これより たかくは つめないよ');
+    if (c[1] >= world.height) return toast(`これより たかくは つめないよ（Y=${world.height - 1} まで）`);
     if (!world.inside(...c)) return toast('ここから さきには おけないよ');
     if (player.touches(c)) return;
     swing = 0;
-    const id = KAZU.numbers[slot].id;
-    change(c, id | (player.faceDir() << 6)); KAZU.audio.place(id);
+    const item = selectedItem();
+    const dir = item.id <= 9 ? player.faceDir() : 0;
+    change(c, item.id | (dir << 6)); KAZU.audio.place(item.id);
   }
   function pickBlock() {
     const h = cast();
     if (!h) return;
-    if (h.id <= 9) select(h.id - 1); else toast(KAZU.terrainInfo[h.id].name);
+    if (h.id >= 1 && h.id <= 9) {
+      if (palette !== 0) switchPalette(0, false);
+      select(h.id - 1);
+      return;
+    }
+    const idx = KAZU.nature.findIndex((b) => b.id === h.id);
+    if (idx >= 0) {
+      if (palette !== 1) switchPalette(1, false);
+      select(idx);
+    } else if (KAZU.terrainInfo[h.id]) {
+      toast(KAZU.terrainInfo[h.id].name);
+    }
   }
   function undoLast() {
     const u = undo.pop();
@@ -238,7 +426,7 @@
     const now = world.get(...u.cell);
     world.setRaw(...u.cell, u.before);
     worldDirty = true;
-    renderer.dirtyAt(u.cell[0], u.cell[2]);
+    renderer.dirtyAt(u.cell[0], u.cell[1], u.cell[2]);
     updateMapCell(u.cell[0], u.cell[2]);
     if (now && !u.before) renderer.burst(u.cell, now, 10);
     // 置いたのを取り消したときは壊す音、壊したのを戻したときは置く音を鳴らす
@@ -249,7 +437,7 @@
   const act = (button) => (button === 0 ? breakBlock() : placeBlock());
 
   function goHome(showToast = true) {
-    player.spawn(); stepped = 0; refresh(); saveSoon();
+    player.spawn(); stepped = 0; lastStepKey = ''; lastCoordKey = ''; refresh(); saveSoon();
     if (showToast) toast('しまの まんなかに もどったよ');
   }
   function applySky(index, announce) {
@@ -261,11 +449,32 @@
     savePrefs();
     if (announce) toast(`そらを「${label}」に かえたよ`);
   }
+  function applyCoords(on, announce) {
+    showCoords = !!on;
+    $('coords-btn').textContent = showCoords ? 'ざひょう: あり' : 'ざひょう: なし';
+    lastCoordKey = '';
+    refresh();
+    updateCoords();
+    savePrefs();
+    if (announce) toast(showCoords ? 'ざひょうを だしたよ' : 'ざひょうを かくしたよ');
+  }
+  function applyStepMusic(on, announce) {
+    stepMusic = !!on;
+    $('stepmusic-btn').textContent = stepMusic ? 'おんがくステップ: あり' : 'おんがくステップ: なし';
+    savePrefs();
+    if (announce) toast(stepMusic ? 'おんがくステップ あり' : 'おんがくステップ なし');
+  }
 
   // ---- はじめる・とめる ----
   function refresh() {
     flyShown = player.flying;
-    document.body.className = [playing ? 'playing' : started ? 'paused' : '', dragMode && 'drag', touchMode && 'touch', flyShown && 'flying'].filter(Boolean).join(' ');
+    document.body.className = [
+      playing ? 'playing' : started ? 'paused' : '',
+      dragMode && 'drag',
+      touchMode && 'touch',
+      flyShown && 'flying',
+      !showCoords && 'hide-coords',
+    ].filter(Boolean).join(' ');
   }
   function setTouch(on) {
     if (on === touchMode || (on && document.pointerLockElement)) return;
@@ -277,13 +486,14 @@
   addEventListener('pointerdown', (e) => setTouch(e.pointerType !== 'mouse'), true);
   function play() {
     wanted = false; playing = true; started = true;
-    refresh();
+    lastCoordKey = '';
+    refresh(); updateCoords();
     document.activeElement?.blur(); $('confirm').hidden = true; $('reset').hidden = false;
     select(slot);
   }
   function pause() {
     if (!playing) return;
-    playing = false; keys.clear(); buttons[0] = buttons[2] = 0; drag = null; touch.clear();
+    playing = false; keys.clear(); buttons[0] = buttons[2] = 0; drag = null; lastStepKey = ''; touch.clear();
     updateBlockCount();
     refresh(); $('start').textContent = 'つづける';
     save(true);
@@ -312,12 +522,14 @@
     setTimeout(() => { if (wanted === true) lockFailed(); }, 900);
   }
   document.addEventListener('pointerlockchange', () => {
+    buttons[0] = buttons[2] = 0;
     if (document.pointerLockElement === canvas) { everLocked = true; touchMode = false; dragMode = false; play(); } else if (!dragMode && !touchMode) pause();
   });
   const stop = () => { if (document.pointerLockElement) document.exitPointerLock(); else pause(); };
 
   // ---- マウス ----
   const turn = (dx, dy, k = 1) => {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
     player.yaw -= dx * C.sensitivity * k;
     player.pitch = Math.max(-1.55, Math.min(1.55, player.pitch - dy * C.sensitivity * k));
   };
@@ -367,7 +579,7 @@
       if (e.code === 'KeyE' && started && !e.repeat) start();
       return;
     }
-    if (['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Slash', 'Quote'].includes(e.code)) e.preventDefault();
+    if (['Space', 'Tab', 'F3', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Slash', 'Quote'].includes(e.code)) e.preventDefault();
     if (e.repeat) return;
     const now = performance.now();
     if (e.code === 'Space') jumpPress(e.timeStamp);
@@ -375,6 +587,9 @@
     keys.add(e.code);
     const n = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
     if (n) select(n[1] - 1);
+    else if (e.code === 'Tab' || e.code === 'KeyQ') switchPalette(1 - palette, true);
+    else if (e.code === 'F3' || e.code === 'KeyC') applyCoords(!showCoords, true);
+    else if (e.code === 'KeyN') applyStepMusic(!stepMusic, true);
     else if (e.code === 'KeyE' || e.code === 'Escape') stop();
     else if (e.code === 'KeyZ') undoLast();
     else if (e.code === 'KeyM') { mute(); toast($('sound').textContent); }
@@ -388,11 +603,12 @@
   addEventListener('blur', () => { keys.clear(); buttons[0] = buttons[2] = 0; });
   // あるきながら Ctrl をおすと Ctrl+W で閉じてしまうので、たしかめる
   addEventListener('beforeunload', (e) => {
-    save();
+    save(true);
     if (playing && (keys.has('ControlLeft') || keys.has('ControlRight'))) e.preventDefault();
   });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) return;
+    buttons[0] = buttons[2] = 0;
     if (touchMode) pause();
     save(true);
   });
@@ -402,15 +618,17 @@
   const mute = () => { $('sound').textContent = KAZU.audio.toggle() ? 'おと なし' : 'おと あり'; savePrefs(); };
   $('sound').onclick = mute;
   $('sky').onclick = () => applySky(skyIndex + 1, true);
+  $('coords-btn').onclick = () => applyCoords(!showCoords, true);
+  $('stepmusic-btn').onclick = () => applyStepMusic(!stepMusic, true);
   $('home').onclick = () => { goHome(); start(); };
   $('map-btn').onclick = () => { $('map-btn').classList.toggle('big'); $('map-btn').blur(); };
   $('start').onclick = start;
   $('reset').onclick = () => { $('reset').hidden = true; $('confirm').hidden = false; $('no').focus(); };
   $('no').onclick = () => { $('confirm').hidden = true; $('reset').hidden = false; };
   $('yes').onclick = () => {
-    world.generate(); player.spawn(); stepped = 0; undo.length = 0;
+    world.generate(); player.spawn(); stepped = 0; lastStepKey = ''; lastCoordKey = ''; undo.length = 0;
     worldDirty = true; encodedWorld = null;
-    renderer.dirtyAll(); rebuildMap(); updateBlockCount();
+    renderer.dirtyAll(); rebuildMap(); updateBlockCount(); updateCoords();
     started = true; save(true); started = false;
     $('no').onclick(); refresh(); $('start').textContent = 'はじめる';
   };
@@ -448,42 +666,76 @@
   function frame(now) {
     requestAnimationFrame(frame);
     if (lost) return;
-    if (!last) last = now;
-    const rawDt = (now - last) / 1000;
-    if (playing) watchPace(rawDt);
-    const dt = Math.min(0.05, rawDt); last = now;
-    if (playing) {
-      const has = (...c) => c.some((k) => keys.has(k));
-      touch.tick(dt);
-      const t = touch.state;
-      const input = {
-        x: has('KeyD', 'ArrowRight') - has('KeyA', 'ArrowLeft') + t.x,
-        z: has('KeyS', 'ArrowDown') - has('KeyW', 'ArrowUp') + t.z,
-        jump: has('Space') || t.up, sneak: has('ShiftLeft', 'ShiftRight') || t.sneak || t.down,
-        sprint: (player.sprint && !has('ShiftLeft', 'ShiftRight')) || t.sprint, autoJump: touchMode,
-      };
-      player.update(dt, input);
-      if (player.pos[1] < -14) { player.spawn(); stepped = 0; toast('おっと！ しまに もどってきたよ'); }
-      if (player.walked - stepped > 1.9) { stepped = player.walked; KAZU.audio.step(); }
-      for (const b of [0, 2]) if (buttons[b] > 0 && (buttons[b] -= dt) <= 0) { act(b); buttons[b] = C.repeatDelay; }
-      if ((saveClock += dt) > 5) { saveClock = 0; save(); }
-      const h = touchMode ? null : cast(); target = touchMode ? t.target : h && h.cell;
-      if (player.flying !== flyShown) refresh();
-      drawMinimap();
-    }
-    renderer.step(dt);
-    swing = Math.min(1, swing + dt * 4.2); raise = Math.max(0, raise - dt * 6);
-    const running = playing && (player.sprint || touch.state.sprint) && Math.hypot(player.vel[0], player.vel[2]) > 5;
-    fovNow += ((running && !calm ? C.fov + 7 : C.fov) - fovNow) * (1 - Math.exp(-dt * 9));
+    try {
+      if (!last) last = now;
+      const rawDt = Math.max(0, (now - last) / 1000);
+      if (playing) watchPace(rawDt);
+      const dt = Math.min(0.05, rawDt); last = now;
+      if (playing) {
+        const has = (...c) => c.some((k) => keys.has(k));
+        touch.tick(dt);
+        const t = touch.state;
+        const input = {
+          x: has('KeyD', 'ArrowRight') - has('KeyA', 'ArrowLeft') + t.x,
+          z: has('KeyS', 'ArrowDown') - has('KeyW', 'ArrowUp') + t.z,
+          jump: has('Space') || t.up, sneak: has('ShiftLeft', 'ShiftRight') || t.sneak || t.down,
+          sprint: (player.sprint && !has('ShiftLeft', 'ShiftRight')) || t.sprint, autoJump: touchMode,
+        };
+        player.update(dt, input);
+        if (player.hitCeiling && now - ceilingToastAt > 3000) {
+          ceilingToastAt = now;
+          toast('これより うえには とべないよ', 2.2);
+        }
+        if (player.pos[1] < -14) { player.spawn(); stepped = 0; lastStepKey = ''; toast('おっと！ しまに もどってきたよ'); }
+        // おんがくステップ（数字ブロックの上を歩くと木琴が鳴る）
+        if (player.ground) {
+          const st = player.standingCell();
+          if (st) {
+            const key = `${st.cell[0]},${st.cell[1]},${st.cell[2]}`;
+            if (key !== lastStepKey) {
+              lastStepKey = key;
+              if (stepMusic && st.id >= 1 && st.id <= 9) {
+                KAZU.audio.stepNote(st.id);
+                stepped = player.walked;
+              }
+            }
+          }
+        } else {
+          lastStepKey = '';
+        }
+        if (player.walked - stepped > 1.9) { stepped = player.walked; KAZU.audio.step(); }
+        for (const b of [0, 2]) if (buttons[b] > 0 && (buttons[b] -= dt) <= 0) { act(b); buttons[b] = C.repeatDelay; }
+        if ((saveClock += dt) > 5) { saveClock = 0; save(); }
+        const h = touchMode ? null : cast(); target = touchMode ? t.target : h && h.cell;
+        if (player.flying !== flyShown) refresh();
+        updateCoords();
+        drawMinimap();
+      }
+      renderer.step(dt);
+      swing = Math.min(1, swing + dt * 4.2); raise = Math.max(0, raise - dt * 6);
+      const running = playing && (player.sprint || touch.state.sprint) && Math.hypot(player.vel[0], player.vel[2]) > 5;
+      fovNow += ((running && !calm ? C.fov + 7 : C.fov) - fovNow) * (1 - Math.exp(-dt * 9));
 
-    if (started) {
-      renderer.draw({ eye: player.eyePos(), dir: player.dir(), fov: fovNow, target: playing ? target : null,
-        held: playing && !touchMode ? { id: KAZU.numbers[slot].id, swing, raise, bob: calm ? 0 : player.walked * 2.2 } : null });
-    } else {
-      // タイトル画面: 広くなった島のまわりをゆっくり回る
-      if (!calm) orbit += dt * 0.045;
-      const m = C.size / 2, r = C.size * 1.12, eye = [m + Math.sin(orbit) * r, C.ground + C.size * 0.44, m + Math.cos(orbit) * r];
-      renderer.draw({ eye, dir: [m - eye[0], C.ground - 2 - eye[1], m - eye[2]], fov: 50, fogStart: r * 1.35, fogDensity: 0.003 });
+      if (started) {
+        renderer.draw({ eye: player.eyePos(), dir: player.dir(), fov: fovNow, target: playing ? target : null,
+          held: playing && !touchMode ? { id: selectedItem().id, swing, raise, bob: calm ? 0 : player.walked * 2.2 } : null });
+      } else {
+        // タイトル画面: 広くなった島のまわりをゆっくり回る
+        if (!calm) orbit += dt * 0.045;
+        const m = C.size / 2, r = C.size * 1.12, eye = [m + Math.sin(orbit) * r, C.ground + C.size * 0.44, m + Math.cos(orbit) * r];
+        renderer.draw({ eye, dir: [m - eye[0], C.ground - 2 - eye[1], m - eye[2]], fov: 50, fogStart: r * 1.35, fogDensity: 0.003 });
+      }
+      frameErrors = 0;
+    } catch (e) {
+      console.error('frame error', e);
+      frameErrors++;
+      // 万一の座標異常や一時エラー時は自動で安全復帰を試みる
+      if (player) player.sanitize();
+      if (frameErrors >= 5) {
+        lost = true;
+        save(true);
+        $('fatal').hidden = false; $('fatal').querySelector('code').textContent = e?.message || String(e);
+      }
     }
   }
 
@@ -494,14 +746,31 @@
     renderer = new KAZU.Renderer(canvas, world);
     const prefs = loadPrefs();
     if (prefs.muted) { KAZU.audio.setMuted(true); $('sound').textContent = 'おと なし'; }
+    showCoords = prefs.coords !== false;
+    stepMusic = prefs.stepMusic !== false;
     applySky(prefs.sky ?? 0, false);
-    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); lost = true; });
-    canvas.addEventListener('webglcontextrestored', () => {
-      KAZU.game.renderer = renderer = new KAZU.Renderer(canvas, world);
-      renderer.setSky(skyIndex);
-      lost = false;
+    applyCoords(showCoords, false);
+    applyStepMusic(stepMusic, false);
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      lost = true;
+      save(true);
+      toast('がめんを さいきどう しているよ…', 5);
     });
-    buildUi(); select(slot, true); label(); rebuildMap(); updateBlockCount();
+    canvas.addEventListener('webglcontextrestored', () => {
+      try {
+        // 復旧時は影の解像度を軽量化して再発を防ぐ
+        renderer = new KAZU.Renderer(canvas, world, { shadowSize: 1024, maxScale: Math.min(renderer?.maxScale || 1.5, 1.5) });
+        if (KAZU.game) KAZU.game.renderer = renderer;
+        renderer.setSky(skyIndex);
+        lost = false;
+        toast('がめんが もどったよ！', 2.2);
+      } catch (e) {
+        console.error('webgl restore failed', e);
+        $('fatal').hidden = false; $('fatal').querySelector('code').textContent = e?.message || 'WebGL restore failed';
+      }
+    });
+    buildUi(); select(slot, true); label(); rebuildMap(); updateBlockCount(); updateCoords();
     touch = KAZU.setupTouch({
       playing: () => playing, flying: () => player.flying, jumpPress, undo: undoLast, rest: () => stop(),
       turn: (dx, dy) => turn(dx, dy, C.touch.look / C.sensitivity),
@@ -511,9 +780,14 @@
     refresh();
 
     const take = (data) => {
-      if (!adopt(JSON.stringify(data))) return;
-      store(data); renderer.dirtyAll(); rebuildMap(); updateBlockCount(); select(slot, true); label();
+      if (!adoptObject(data, null)) return;
+      store(data, true); renderer.dirtyAll(); rebuildMap(); updateBlockCount();
+      syncPaletteTabs(); renderBar(); select(slot, true); updateCoords(); label();
     };
+    // IndexedDB に新しいセーブデータ（localStorage 容量超過時の保存など）があれば引き継ぐ
+    idbLoad().then((idbData) => {
+      if (idbData && idbData.savedAt > savedAt && !started) take(idbData);
+    });
     if (!KAZU.cloud.available()) $('saved').textContent = 'この たんまつに ほぞん';
     else {
       KAZU.cloud.onStatus = (t) => { $('saved').textContent = t; };
@@ -537,7 +811,11 @@
         if (d?.resume && touchMode) play();
       });
     }
-    KAZU.game = { world, player, renderer, touch, save, start, stop, select, placeBlock, breakBlock, undoLast, goHome, applySky, keys, state: () => ({ playing, dragMode, touchMode, everLocked, slot, target, skyIndex, scale: renderer.maxScale }) };
+    KAZU.game = {
+      world, player, renderer, touch, save, start, stop, select, switchPalette,
+      placeBlock, breakBlock, undoLast, goHome, applySky, applyCoords, applyStepMusic, keys,
+      state: () => ({ playing, dragMode, touchMode, everLocked, palette, slot, target, skyIndex, showCoords, stepMusic, scale: renderer.maxScale }),
+    };
     requestAnimationFrame(frame);
   } catch (e) {
     console.error(e);

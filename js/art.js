@@ -330,10 +330,43 @@
       speckle(g, 67, 28, ['#d4be82', '#f3e7c2', '#c8ae6e'], 1.3, 3.6);
     }),
   };
+  // 夜でもあたたかく光る「ほしランタン」ブロック
+  const lanternFrame = (g, drawStar) => {
+    // 外枠の木フレーム
+    g.fillStyle = '#5c3c24'; g.fillRect(0, 0, 100, 100);
+    g.fillStyle = '#8b5e3c'; g.beginPath(); g.roundRect(3, 3, 94, 94, 8); g.fill();
+    // 内側のあたたかい光のグラデーション
+    const grad = g.createRadialGradient(50, 50, 6, 50, 50, 44);
+    grad.addColorStop(0, '#fffef2');
+    grad.addColorStop(0.55, '#ffea8a');
+    grad.addColorStop(1, '#f4b942');
+    g.fillStyle = grad;
+    g.beginPath(); g.roundRect(12, 12, 76, 76, 9); g.fill();
+    // 格子のかざり
+    line(g, '#a97449', 3.2, 'M12 12 L88 12 L88 88 L12 88 Z');
+    if (drawStar) {
+      let d = '';
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 12 : 26;
+        d += `${i ? 'L' : 'M'}${50 + r * Math.cos(a)} ${51 + r * Math.sin(a)} `;
+      }
+      fill(g, '#fff9d6', d + 'Z');
+      line(g, '#e59c24', 3, d + 'Z');
+      dot(g, '#ffffff', 25, 25, 3.2); dot(g, '#ffffff', 75, 27, 2.4); dot(g, '#ffffff', 73, 74, 3);
+    } else {
+      dot(g, '#fff9d6', 50, 50, 16);
+      line(g, '#e59c24', 2.4, 'M50 24 L50 76 M24 50 L76 50');
+    }
+  };
+  faces[T.LANTERN] = {
+    side: tile((g) => lanternFrame(g, true)),
+    top: tile((g) => lanternFrame(g, false)),
+    bottom: tile((g) => lanternFrame(g, false)),
+  };
 
   // ---- 画面下のアイコン（ななめから見たブロック） ----
   function icon(id, size) {
-    const f = faces[id], c = document.createElement('canvas');
+    const f = faces[id] || faces[T.ROCK], c = document.createElement('canvas');
     c.width = c.height = size;
     const g = c.getContext('2d'), s = size / 100, t = TILE;
     const face = (layer, a, b, cc, d, e, ff, shade) => {

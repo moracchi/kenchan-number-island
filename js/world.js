@@ -110,35 +110,69 @@
     }
 
     // ---- 保存 ----
+    // 連続部分はラン、バラバラな部分はリテラルとして保存する PackBits 形式。
+    // ブロックをたくさん置いてもデータサイズが 2 倍に膨らまない。
     encode() {
       const out = [], a = this.cells, len = a.length;
       for (let i = 0; i < len;) {
-        let n = 1;
+        let run = 1;
         const v = a[i];
-        while (n < 255 && i + n < len && a[i + n] === v) n++;
-        out.push(n, v); i += n;
+        while (run < 129 && i + run < len && a[i + run] === v) run++;
+        if (run >= 3 || (run === 2 && i + 2 >= len)) {
+          out.push(128 | (run - 2), v);
+          i += run;
+        } else {
+          const start = i;
+          i += run;
+          while (i - start < 128 && i < len) {
+            if (i + 2 < len && a[i] === a[i + 1] && a[i] === a[i + 2]) break;
+            i++;
+          }
+          out.push(i - start - 1);
+          for (let k = start; k < i; k++) out.push(a[k]);
+        }
       }
       // 大きな配列でも高速・安全に文字列化する
       let s = '';
       for (let i = 0; i < out.length; i += 8192) {
         s += String.fromCharCode(...out.slice(i, i + 8192));
       }
-      return { size: W, height: H, data: btoa(s) };
+      return { size: W, height: H, codec: 'packbits', data: btoa(s) };
     }
-    // 広さがちがう世界でも、まんなかを合わせて読みこむ
+    // 広さがちがう世界でも、まんなかを合わせて読みこむ（旧 RLE 形式にも完全対応）
     decode(saved) {
       if (!saved || typeof saved.data !== 'string') throw new Error('broken save');
       const s = atob(saved.data), w = saved.size, h = saved.height;
-      if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || s.length % 2 !== 0) {
+      if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || w > 256 || h > 256) {
         throw new Error('broken save');
       }
       const old = new Uint8Array(w * w * h);
       let p = 0;
-      for (let i = 0; i < s.length; i += 2) {
-        const count = s.charCodeAt(i);
-        if (p + count > old.length) throw new Error('broken save');
-        old.fill(s.charCodeAt(i + 1), p, p + count);
-        p += count;
+      if (saved.codec === 'packbits') {
+        let i = 0;
+        while (i < s.length) {
+          const ctrl = s.charCodeAt(i++);
+          if (ctrl & 128) {
+            if (i >= s.length) throw new Error('broken save');
+            const count = (ctrl & 127) + 2;
+            const val = s.charCodeAt(i++);
+            if (p + count > old.length) throw new Error('broken save');
+            old.fill(val, p, p + count);
+            p += count;
+          } else {
+            const count = ctrl + 1;
+            if (i + count > s.length || p + count > old.length) throw new Error('broken save');
+            for (let k = 0; k < count; k++) old[p++] = s.charCodeAt(i++);
+          }
+        }
+      } else {
+        if (s.length % 2 !== 0) throw new Error('broken save');
+        for (let i = 0; i < s.length; i += 2) {
+          const count = s.charCodeAt(i);
+          if (p + count > old.length) throw new Error('broken save');
+          old.fill(s.charCodeAt(i + 1), p, p + count);
+          p += count;
+        }
       }
       if (p !== old.length) throw new Error('broken save');
       // 広さや高さが異なるセーブを重ね読みしても外周に古いゴミが残らないよう初期化する
@@ -152,13 +186,24 @@
 
     // ---- 見ている先のブロックをさがす ----
     cast(o, d, reach) {
-      const p = o.map(Math.floor), step = d.map(Math.sign);
-      const delta = d.map((v) => (v ? Math.abs(1 / v) : Infinity));
-      const next = d.map((v, i) => (v ? (v > 0 ? p[i] + 1 - o[i] : o[i] - p[i]) * delta[i] : Infinity));
+      if (!o || !d || !Number.isFinite(reach) || reach <= 0) return null;
+      if (!o.every(Number.isFinite) || !d.every(Number.isFinite)) return null;
+      const p = o.map(Math.floor);
+      const step = [0, 0, 0], delta = [Infinity, Infinity, Infinity], next = [Infinity, Infinity, Infinity];
+      for (let i = 0; i < 3; i++) {
+        const v = d[i];
+        if (Math.abs(v) < 1e-12) continue;
+        step[i] = v > 0 ? 1 : -1;
+        delta[i] = Math.abs(1 / v);
+        next[i] = (v > 0 ? p[i] + 1 - o[i] : o[i] - p[i]) * delta[i];
+      }
       const n = [0, 0, 0];
-      for (let t = 0; t <= reach;) {
-        if (this.get(...p)) return { cell: [...p], normal: [...n], id: this.get(...p), t };
+      const maxSteps = Math.max(64, Math.ceil(reach * 4) + 16);
+      for (let t = 0, guard = 0; t <= reach && guard < maxSteps; guard++) {
+        const id = this.get(p[0], p[1], p[2]);
+        if (id) return { cell: [...p], normal: [...n], id, t };
         const a = next[0] < next[1] ? (next[0] < next[2] ? 0 : 2) : (next[1] < next[2] ? 1 : 2);
+        if (!Number.isFinite(next[a])) break;
         t = next[a]; next[a] += delta[a]; p[a] += step[a];
         n[0] = n[1] = n[2] = 0; n[a] = -step[a];
       }

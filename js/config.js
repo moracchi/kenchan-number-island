@@ -51,21 +51,23 @@ KAZU.numbers = [
   { id: 9, name: 'キュウビ',     hint: 'しっぽが 9ほん', color: '#a8673a', ink: '#3b1c0a', light: '#f3d6b0' },
 ];
 
-// 地形のブロック。id 10〜63 があき番号。
+// 地形・しぜん・ひかりブロック。id 10〜63 があき番号。
 KAZU.terrain = {
   GRASS: 10, SOIL: 11, ROCK: 12, TRUNK: 13, LEAF: 14,
-  FLOWER: 15, SAKURA: 16, SAND: 17,
+  FLOWER: 15, SAKURA: 16, SAND: 17, LANTERN: 18,
 };
-KAZU.terrainInfo = {
-  10: { name: 'しばふ',       color: '#8fbf6a' },
-  11: { name: 'つち',         color: '#9a7050' },
-  12: { name: 'いわ',         color: '#8d8f9a' },
-  13: { name: 'みき',         color: '#80583a' },
-  14: { name: 'はっぱ',       color: '#4f9466' },
-  15: { name: 'おはなばたけ', color: '#a8cf74' },
-  16: { name: 'さくら',       color: '#f3adc2' },
-  17: { name: 'すな',         color: '#e6d39c' },
-};
+KAZU.nature = [
+  { id: 10, name: 'しばふ',       hint: 'みどりの じめん',   color: '#8fbf6a' },
+  { id: 11, name: 'つち',         hint: 'やわらかい つち',   color: '#9a7050' },
+  { id: 12, name: 'いわ',         hint: 'かたい いし',       color: '#8d8f9a' },
+  { id: 13, name: 'みき',         hint: 'きの みき',         color: '#80583a' },
+  { id: 14, name: 'はっぱ',       hint: 'みどりの はっぱ',   color: '#4f9466' },
+  { id: 15, name: 'おはなばたけ', hint: 'はなが さくよ',     color: '#a8cf74' },
+  { id: 16, name: 'さくら',       hint: 'ピンクの はなびら', color: '#f3adc2' },
+  { id: 17, name: 'すな',         hint: 'さらさら すな',     color: '#e6d39c' },
+  { id: 18, name: 'ほしランタン', hint: 'よるも ピカッと',   color: '#ffe57f', glow: true },
+];
+KAZU.terrainInfo = Object.fromEntries(KAZU.nature.map((b) => [b.id, b]));
 
 // version.js から呼ばれる
 KAZU.release = function (info) {

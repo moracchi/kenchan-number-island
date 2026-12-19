@@ -40,6 +40,48 @@
       const x = Math.sin(this.yaw), z = Math.cos(this.yaw);
       return Math.abs(z) >= Math.abs(x) ? (z > 0 ? 0 : 2) : (x > 0 ? 1 : 3);
     }
+    // 座標表示用の方角（yaw 0 が北 -Z）
+    compass() {
+      const dx = -Math.sin(this.yaw), dz = -Math.cos(this.yaw);
+      if (Math.abs(dz) >= Math.abs(dx)) return dz <= 0 ? 'きた' : 'みなみ';
+      return dx >= 0 ? 'ひがし' : 'にし';
+    }
+    // 足元のブロック座標と id を返す（おんがくステップ用）
+    standingCell() {
+      if (!this.ground) return null;
+      const by = Math.floor(this.pos[1] - 0.05);
+      const cx = Math.floor(this.pos[0]), cz = Math.floor(this.pos[2]);
+      const cid = this.world.get(cx, by, cz);
+      if (cid) return { cell: [cx, by, cz], id: cid };
+      // ブロックの端に立っているときも拾えるよう足元の四隅も確認
+      const r = HALF - 0.02;
+      for (const [ox, oz] of [[-r, -r], [r, -r], [-r, r], [r, r]]) {
+        const x = Math.floor(this.pos[0] + ox), z = Math.floor(this.pos[2] + oz);
+        const id = this.world.get(x, by, z);
+        if (id) return { cell: [x, by, z], id };
+      }
+      return null;
+    }
+    // 異常値（NaN や範囲外の極端な値）が混入しても壊れないよう安全に直す
+    sanitize() {
+      if (!this.pos || this.pos.length !== 3 || !this.pos.every(Number.isFinite)) {
+        this.spawn();
+        return false;
+      }
+      if (!this.vel || this.vel.length !== 3 || !this.vel.every(Number.isFinite)) this.vel = [0, 0, 0];
+      if (!Number.isFinite(this.yaw)) this.yaw = 0;
+      if (!Number.isFinite(this.pitch)) this.pitch = -0.08;
+      this.pitch = Math.max(-1.55, Math.min(1.55, this.pitch));
+      if (!Number.isFinite(this.eye)) this.eye = P.eye;
+      if (!Number.isFinite(this.walked)) this.walked = 0;
+      const margin = 12, maxX = this.world.size + margin, maxY = this.world.height + 24;
+      for (const a of [0, 2]) {
+        if (this.pos[a] < -margin) { this.pos[a] = -margin; if (this.vel[a] < 0) this.vel[a] = 0; }
+        else if (this.pos[a] > maxX) { this.pos[a] = maxX; if (this.vel[a] > 0) this.vel[a] = 0; }
+      }
+      if (this.pos[1] > maxY) { this.pos[1] = maxY; if (this.vel[1] > 0) this.vel[1] = 0; this.hitCeiling = true; }
+      return true;
+    }
 
     each(pos, test) {
       const [x, y, z] = pos;
@@ -50,10 +92,14 @@
     }
     hits(pos) { return this.each(pos, (x, y, z) => this.world.get(x, y, z) !== 0); }
     touches(cell) { return this.each(this.pos, (x, y, z) => x === cell[0] && y === cell[1] && z === cell[2]); }
-    unstick() { for (let i = 0; i < this.world.height && this.hits(this.pos); i++) this.pos[1] = Math.floor(this.pos[1]) + 1; }
+    unstick() {
+      if (!this.sanitize()) return;
+      for (let i = 0; i < this.world.height + 2 && this.hits(this.pos); i++) this.pos[1] = Math.floor(this.pos[1]) + 1;
+      this.sanitize();
+    }
 
     move(a, d) {
-      if (!d) return;
+      if (!d || !Number.isFinite(d)) return;
       const next = [...this.pos]; next[a] += d;
       if (this.hits(next)) {
         if (a === 1) next[1] = d > 0 ? Math.floor(next[1] + P.height) - P.height - EPS : Math.floor(next[1]) + 1;
@@ -66,16 +112,23 @@
 
     // 画面のピクセル位置（-1〜1）から、その先への向きを出す
     rayDir(nx, ny, fov, aspect) {
+      if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(fov) || !Number.isFinite(aspect) || aspect <= 0) {
+        return this.dir();
+      }
       const t = Math.tan(fov * Math.PI / 360), f = this.dir();
       const r = [Math.cos(this.yaw), 0, -Math.sin(this.yaw)];
       const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
       const d = f.map((v, i) => v + r[i] * nx * t * aspect + u[i] * ny * t), l = Math.hypot(...d);
+      if (!Number.isFinite(l) || l < 1e-8) return f;
       return d.map((v) => v / l);
     }
 
     // input: { x, z, jump, sneak, sprint, autoJump }
     update(dt, input) {
-      const steps = Math.max(1, Math.ceil(dt * 60));
+      if (!Number.isFinite(dt) || dt <= 0) return;
+      this.hitCeiling = false;
+      if (!this.sanitize()) return;
+      const steps = Math.max(1, Math.min(8, Math.ceil(dt * 60)));
       for (let i = 0; i < steps; i++) this.step(dt / steps, input);
     }
     step(dt, input) {
@@ -112,13 +165,8 @@
         if (!this.hits([x, y + 1.02, z]) && !this.hits([x + want[0] / go * 0.35, y + 1.02, z + want[1] / go * 0.35])) this.vel[1] = P.jump;
       }
       if (this.flying && this.ground) this.flying = false;
-      // 飛行中に島のずっと外へ出て迷子にならないよう、周囲にゆるやかな空の境界を設ける
-      const margin = 12, maxX = this.world.size + margin, maxY = this.world.height + 24;
-      for (const a of [0, 2]) {
-        if (this.pos[a] < -margin) { this.pos[a] = -margin; if (this.vel[a] < 0) this.vel[a] = 0; }
-        else if (this.pos[a] > maxX) { this.pos[a] = maxX; if (this.vel[a] > 0) this.vel[a] = 0; }
-      }
-      if (this.pos[1] > maxY) { this.pos[1] = maxY; if (this.vel[1] > 0) this.vel[1] = 0; }
+      // 飛行中に島のずっと外や上空の果てへ出て迷子にならないよう、境界内に収める
+      this.sanitize();
       if (this.ground) this.walked += Math.hypot(this.pos[0] - before[0], this.pos[2] - before[2]);
       this.eye += ((sneak ? P.eyeSneak : P.eye) - this.eye) * (1 - Math.exp(-dt * 18));
     }

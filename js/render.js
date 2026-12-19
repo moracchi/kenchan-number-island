@@ -1,7 +1,8 @@
-// WebGL2 の描画。ブロックは 16×16 マスの柱ごとにまとめて、変わったところだけ作り直す。
+// WebGL2 の描画。ブロックは 16×16×16 マスの 3D チャンクごとにまとめて、変わった層だけ作り直す。
+// 頂点は 8 バイト整数パック、インデックスは Uint16 で GPU メモリ消費を大幅に抑える。
 (() => {
-  const W = KAZU.config.size, H = KAZU.config.height, CH = 16, N = Math.ceil(W / CH);
-  const SHADOW = 2048;
+  const W = KAZU.config.size, H = KAZU.config.height, CH = 16;
+  const NX = Math.ceil(W / CH), NY = Math.ceil(H / CH), NZ = Math.ceil(W / CH);
 
   // ---- 行列 ----
   const mul = (a, b) => {
@@ -15,12 +16,18 @@
     const t = 1 / Math.tan(fov / 2);
     return new Float32Array([t / aspect, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0]);
   };
-  const norm = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };
+  const norm = (v, fallback = [0, 0, -1]) => {
+    const l = Math.hypot(v[0], v[1], v[2]);
+    return l > 1e-8 && Number.isFinite(l) ? [v[0] / l, v[1] / l, v[2] / l] : fallback;
+  };
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const look = (eye, dir) => {
-    const z = norm(dir.map((v) => -v)), x = norm(cross([0, 1, 0], z)), y = cross(z, x);
-    return { view: new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot3(x, eye), -dot3(y, eye), -dot3(z, eye), 1]), right: x, up: y, forward: z.map((v) => -v) };
+    const z = norm([-dir[0], -dir[1], -dir[2]], [0, 0, 1]);
+    const rawX = cross([0, 1, 0], z);
+    const x = Math.hypot(...rawX) > 1e-6 ? norm(rawX, [1, 0, 0]) : norm(cross([0, 0, 1], z), [1, 0, 0]);
+    const y = cross(z, x);
+    return { view: new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot3(x, eye), -dot3(y, eye), -dot3(z, eye), 1]), right: x, up: y, forward: [-z[0], -z[1], -z[2]] };
   };
   const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
@@ -72,6 +79,7 @@
   KAZU.skies = SKIES;
 
   // ---- ブロックの 6 面（左下・右下・右上・左上の順） ----
+  const UV_PACK = [2, 3, 1, 0]; // [0,1], [1,1], [1,0], [0,0] を (u | (v << 1)) でパック
   const FACE = [
     { n: [1, 0, 0], c: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]], dir: 1 },
     { n: [-1, 0, 0], c: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]], dir: 3 },
@@ -79,67 +87,88 @@
     { n: [0, -1, 0], c: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
     { n: [0, 0, 1], c: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], dir: 0 },
     { n: [0, 0, -1], c: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]], dir: 2 },
-  ];
-  const UV = [[0, 1], [1, 1], [1, 0], [0, 0]];
-  const AO = [0.46, 0.66, 0.84, 1];
-  const STRIDE = 8; // x y z u v 層 面 かげ
+  ].map((face) => {
+    // AO 用の隣接オフセットを事前計算し、チャンク再構築中の一時配列生成をゼロにする
+    const a = face.n[0] ? 1 : 0, b = face.n[2] ? 1 : 2;
+    const verts = face.c.map((ci, i) => {
+      const s = [0, 0, 0], t = [0, 0, 0];
+      s[a] = ci[a] ? 1 : -1;
+      t[b] = ci[b] ? 1 : -1;
+      return { cx: ci[0], cy: ci[1], cz: ci[2], sx: s[0], sy: s[1], sz: s[2], tx: t[0], ty: t[1], tz: t[2], uv: UV_PACK[i] };
+    });
+    return { ...face, nx: face.n[0], ny: face.n[1], nz: face.n[2], verts };
+  });
+
+  // 16×16×16 チャンクの理論最大露出面数はチェッカー配置の 12,288 面（49,152 頂点 < Uint16 上限 65,535）
+  const MAX_FACES = CH * CH * CH * 3;
+  const SCRATCH_V = new Uint8Array(MAX_FACES * 4 * 8);
+  const SCRATCH_I = new Uint16Array(MAX_FACES * 6);
+  const EMPTY_V = new Uint8Array(0);
+  const EMPTY_I = new Uint16Array(0);
 
   function layerOf(id, face, dir, x, z) {
-    const f = KAZU.art.faces[id];
+    const f = KAZU.art.faces[id] || KAZU.art.faces[KAZU.terrain.ROCK];
     if (face === 2) return f.topAlt !== undefined && (x + z) & 1 ? f.topAlt : f.top ?? f.side;
     if (face === 3) return f.bottom ?? f.top ?? f.side;
     return f.front !== undefined && FACE[face].dir === dir ? f.front : f.side;
   }
 
-  function build(world, x0, x1, z0, z1) {
-    const v = [], ix = [];
+  function build(world, x0, x1, y0, y1, z0, z1) {
     const cells = world.cells;
     const strideY = W * W;
-    // 空の上層をスキップして高速化するため、このチャンクの最高ブロック高さを先に求める
-    let maxY = 0;
-    if (cells) {
-      findTop:
-      for (let y = H - 1; y >= 0; y--) {
-        const yOff = y * strideY;
-        for (let z = z0; z < z1; z++) {
-          const zOff = yOff + z * W;
-          for (let x = x0; x < x1; x++) {
-            if (cells[zOff + x]) { maxY = y + 1; break findTop; }
-          }
-        }
-      }
-      if (!maxY) return { v: new Float32Array(0), ix: new Uint32Array(0), maxY: 0 };
-    } else {
-      maxY = 1;
-    }
+    const lanternId = KAZU.terrain.LANTERN;
     const getCell = cells
       ? (x, y, z) => (x >= 0 && y >= 0 && z >= 0 && x < W && y < H && z < W ? cells[x + W * (z + W * y)] & 63 : 0)
       : (x, y, z) => world.get(x, y, z);
 
-    for (let y = 0; y < maxY; y++) for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) {
-      const raw = cells ? cells[x + W * (z + W * y)] : world.get(x, y, z);
-      const id = raw & 63;
-      if (!id) continue;
-      const dir = cells ? raw >> 6 : world.dir(x, y, z);
-      for (let f = 0; f < 6; f++) {
-        const { n, c } = FACE[f], bx = x + n[0], by = y + n[1], bz = z + n[2];
-        if (getCell(bx, by, bz)) continue;
-        const layer = layerOf(id, f, dir, x, z), base = v.length / STRIDE, ao = [];
-        const a = n[0] ? 1 : 0, b = n[2] ? 1 : 2; // 面にそった 2 つの軸
-        for (let i = 0; i < 4; i++) {
-          const s = [0, 0, 0], t = [0, 0, 0];
-          s[a] = c[i][a] ? 1 : -1; t[b] = c[i][b] ? 1 : -1;
-          const p = getCell(bx + s[0], by + s[1], bz + s[2]) ? 1 : 0;
-          const q = getCell(bx + t[0], by + t[1], bz + t[2]) ? 1 : 0;
-          const r = getCell(bx + s[0] + t[0], by + s[1] + t[1], bz + s[2] + t[2]) ? 1 : 0;
-          ao[i] = p && q ? 0 : 3 - p - q - r;
-          v.push(x + c[i][0], y + c[i][1], z + c[i][2], UV[i][0], UV[i][1], layer, f, AO[ao[i]]);
+    let vp = 0, ip = 0, vCount = 0;
+    for (let y = y0; y < y1; y++) {
+      const yOff = y * strideY;
+      for (let z = z0; z < z1; z++) {
+        const zOff = yOff + z * W;
+        for (let x = x0; x < x1; x++) {
+          const raw = cells ? cells[zOff + x] : world.get(x, y, z);
+          const id = raw & 63;
+          if (!id) continue;
+          const dir = cells ? raw >> 6 : world.dir(x, y, z);
+          const glow = id === lanternId ? 1 : 0;
+          for (let f = 0; f < 6; f++) {
+            const F = FACE[f], bx = x + F.nx, by = y + F.ny, bz = z + F.nz;
+            if (getCell(bx, by, bz)) continue;
+            if (vCount + 4 > 65535) continue;
+            const layer = layerOf(id, f, dir, x, z), base = vCount;
+            const verts = F.verts;
+            let ao0 = 3, ao1 = 3, ao2 = 3, ao3 = 3;
+            for (let i = 0; i < 4; i++) {
+              const vt = verts[i];
+              const p = getCell(bx + vt.sx, by + vt.sy, bz + vt.sz) ? 1 : 0;
+              const q = getCell(bx + vt.tx, by + vt.ty, bz + vt.tz) ? 1 : 0;
+              const r = getCell(bx + vt.sx + vt.tx, by + vt.sy + vt.ty, bz + vt.sz + vt.tz) ? 1 : 0;
+              const ao = p && q ? 0 : 3 - p - q - r;
+              if (i === 0) ao0 = ao; else if (i === 1) ao1 = ao; else if (i === 2) ao2 = ao; else ao3 = ao;
+              SCRATCH_V[vp++] = x + vt.cx;
+              SCRATCH_V[vp++] = y + vt.cy;
+              SCRATCH_V[vp++] = z + vt.cz;
+              SCRATCH_V[vp++] = vt.uv;
+              SCRATCH_V[vp++] = layer;
+              SCRATCH_V[vp++] = f;
+              SCRATCH_V[vp++] = ao;
+              SCRATCH_V[vp++] = glow;
+            }
+            vCount += 4;
+            if (ao0 + ao2 < ao1 + ao3) {
+              SCRATCH_I[ip++] = base + 1; SCRATCH_I[ip++] = base + 2; SCRATCH_I[ip++] = base + 3;
+              SCRATCH_I[ip++] = base + 1; SCRATCH_I[ip++] = base + 3; SCRATCH_I[ip++] = base;
+            } else {
+              SCRATCH_I[ip++] = base; SCRATCH_I[ip++] = base + 1; SCRATCH_I[ip++] = base + 2;
+              SCRATCH_I[ip++] = base; SCRATCH_I[ip++] = base + 2; SCRATCH_I[ip++] = base + 3;
+            }
+          }
         }
-        if (ao[0] + ao[2] < ao[1] + ao[3]) ix.push(base + 1, base + 2, base + 3, base + 1, base + 3, base);
-        else ix.push(base, base + 1, base + 2, base, base + 2, base + 3);
       }
     }
-    return { v: new Float32Array(v), ix: new Uint32Array(ix), maxY };
+    if (!ip) return { v: EMPTY_V, ix: EMPTY_I };
+    return { v: SCRATCH_V.subarray(0, vp), ix: SCRATCH_I.subarray(0, ip) };
   }
 
   // ---- シェーダー ----
@@ -147,20 +176,26 @@
   const NORMALS = `const vec3 NORMALS[6] = vec3[6](vec3(1,0,0), vec3(-1,0,0), vec3(0,1,0), vec3(0,-1,0), vec3(0,0,1), vec3(0,0,-1));`;
   const SRC = {
     block: [`${V}
-      layout(location=0) in vec3 aPos; layout(location=1) in vec2 aUv; layout(location=2) in vec3 aInfo;
+      layout(location=0) in uvec4 aPosUv; layout(location=1) in uvec4 aMeta;
       uniform mat4 uVP, uModel, uShadowVP;
-      out vec3 vUv; out vec3 vPos; out vec4 vShadow; out float vAo; flat out int vFace;
+      out vec3 vUv; out vec3 vPos; out vec4 vShadow; out float vAo; out float vGlow; flat out int vFace;
       ${NORMALS}
+      const float AO_LUT[4] = float[4](0.46, 0.66, 0.84, 1.0);
       void main() {
-        vec4 p = uModel * vec4(aPos, 1.0);
-        vUv = vec3(aUv, aInfo.x); vFace = int(aInfo.y); vAo = aInfo.z; vPos = p.xyz;
+        vec4 p = uModel * vec4(vec3(aPosUv.xyz), 1.0);
+        vec2 uv = vec2(float(aPosUv.w & 1u), float((aPosUv.w >> 1u) & 1u));
+        vUv = vec3(uv, float(aMeta.x));
+        vFace = int(aMeta.y);
+        vAo = AO_LUT[int(min(aMeta.z, 3u))];
+        vGlow = float(aMeta.w & 1u);
+        vPos = p.xyz;
         vShadow = uShadowVP * vec4(p.xyz + NORMALS[vFace] * 0.05, 1.0);
         gl_Position = uVP * p;
       }`, `${V}
       precision highp sampler2DArray; precision highp sampler2DShadow;
-      in vec3 vUv; in vec3 vPos; in vec4 vShadow; in float vAo; flat in int vFace;
+      in vec3 vUv; in vec3 vPos; in vec4 vShadow; in float vAo; in float vGlow; flat in int vFace;
       uniform sampler2DArray uTiles; uniform sampler2DShadow uShadow;
-      uniform mat4 uModel; uniform vec3 uSun, uEye; uniform float uUseShadow;
+      uniform mat4 uModel; uniform vec3 uSun, uEye; uniform float uUseShadow, uShadowSize;
       uniform vec3 uSkyAmb, uBounce, uSunCol, uFogCol; uniform vec2 uFog;
       out vec4 o;
       ${NORMALS}
@@ -168,24 +203,26 @@
         vec3 base = texture(uTiles, vUv).rgb;
         vec3 n = normalize(mat3(uModel) * NORMALS[vFace]);
         float d = max(dot(n, uSun), 0.0), s = 1.0;
-        if (uUseShadow > 0.5 && d > 0.0) {
+        if (uUseShadow > 0.5 && d > 0.0 && vGlow < 0.5) {
           vec3 q = vShadow.xyz * 0.5 + 0.5;
           if (q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0 && q.z <= 1.0) {
             s = 0.0;
+            float texel = 1.1 / max(uShadowSize, 1.0);
             for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++)
-              s += texture(uShadow, vec3(q.xy + vec2(i, j) * 1.1 / ${SHADOW}.0, q.z - 0.00075));
+              s += texture(uShadow, vec3(q.xy + vec2(i, j) * texel, q.z - 0.00075));
             s /= 9.0;
           }
         }
         vec3 amb = mix(uBounce, uSkyAmb, n.y * 0.5 + 0.5);
-        vec3 c = base * (amb * vAo + uSunCol * d * s * mix(0.75, 1.0, vAo));
+        vec3 lit = base * (amb * vAo + uSunCol * d * s * mix(0.75, 1.0, vAo));
+        vec3 c = vGlow > 0.5 ? mix(lit, base * 1.18, 0.86) : lit;
         float fog = uUseShadow * (1.0 - exp(-max(distance(vPos, uEye) - uFog.x, 0.0) * uFog.y));
         c = mix(c, uFogCol, fog);
-        o = vec4(pow(max(c, 0.0), vec3(1.0 / 2.2)), 1.0);
+        o = vec4(pow(max(c, vec3(0.0001)), vec3(1.0 / 2.2)), 1.0);
       }`],
     depth: [`${V}
-      layout(location=0) in vec3 aPos; uniform mat4 uVP;
-      void main() { gl_Position = uVP * vec4(aPos, 1.0); }`, `${V} void main() {}`],
+      layout(location=0) in uvec4 aPosUv; uniform mat4 uVP;
+      void main() { gl_Position = uVP * vec4(vec3(aPosUv.xyz), 1.0); }`, `${V} void main() {}`],
     sky: [`${V}
       out vec2 vP;
       void main() { vP = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) * 2.0 - 1.0; gl_Position = vec4(vP, 1.0, 1.0); }`, `${V}
@@ -229,25 +266,44 @@
       uniform vec4 uColor; out vec4 o; void main() { o = uColor; }`],
     bits: [`${V}
       layout(location=0) in vec4 aPos; layout(location=1) in vec3 aColor; uniform mat4 uVP; uniform float uScale; out vec3 vC;
-      void main() { vC = aColor; gl_Position = uVP * vec4(aPos.xyz, 1.0); gl_PointSize = aPos.w * uScale / gl_Position.w; }`, `${V}
+      void main() {
+        vC = aColor;
+        gl_Position = uVP * vec4(aPos.xyz, 1.0);
+        if (gl_Position.w <= 0.05) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          gl_PointSize = 0.0;
+        } else {
+          gl_PointSize = clamp(aPos.w * uScale / gl_Position.w, 1.0, 48.0);
+        }
+      }`, `${V}
       in vec3 vC; out vec4 o; void main() { o = vec4(vC, 1.0); }`],
   };
 
   class Renderer {
-    constructor(canvas, world) {
+    constructor(canvas, world, opts = {}) {
       const gl = canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance' });
       if (!gl) throw new Error('WebGL2 が つかえません');
-      Object.assign(this, { gl, canvas, world, time: 0, bits: [], maxScale: 2, skyIndex: 0, shadowDirty: true });
+      const shadowSize = opts.shadowSize || 2048;
+      Object.assign(this, {
+        gl, canvas, world, time: 0, bits: [], maxScale: opts.maxScale || 2,
+        skyIndex: 0, shadowSize, shadowDirty: true, shadowForce: true, shadowTimer: 0,
+      });
       this.sky = SKIES[0];
       this.sun = this.sky.sun;
       this.programs = {};
       for (const k in SRC) this.programs[k] = this.program(...SRC[k]);
       this.tiles = this.makeTiles();
       this.makeShadow();
-      this.chunks = Array.from({ length: N * N }, (_, i) => {
-        const x0 = (i % N) * CH, z0 = Math.floor(i / N) * CH;
-        return Object.assign(this.mesh(), { x0, x1: Math.min(W, x0 + CH), z0, z1: Math.min(W, z0 + CH), maxY: 0 });
-      });
+      // 16×16×16 の 3D チャンク配列を作成（NX × NY × NZ）
+      this.chunks = [];
+      for (let cy = 0; cy < NY; cy++) for (let cz = 0; cz < NZ; cz++) for (let cx = 0; cx < NX; cx++) {
+        const x0 = cx * CH, y0 = cy * CH, z0 = cz * CH;
+        this.chunks.push(Object.assign(this.mesh(), {
+          x0, x1: Math.min(W, x0 + CH),
+          y0, y1: Math.min(H, y0 + CH),
+          z0, z1: Math.min(W, z0 + CH),
+        }));
+      }
       this.heldMeshes = {};
       this.outline = this.makeOutline();
       this.bitVao = gl.createVertexArray(); this.bitBuf = gl.createBuffer();
@@ -264,6 +320,7 @@
       this.sun = this.sky.sun;
       this.updateShadowMatrix();
       this.shadowDirty = true;
+      this.shadowForce = true;
     }
 
     program(vs, fs) {
@@ -320,10 +377,10 @@
     }
 
     makeShadow() {
-      const gl = this.gl;
+      const gl = this.gl, sz = this.shadowSize;
       this.shadowTex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADOW, SHADOW);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, sz, sz);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -338,22 +395,21 @@
     }
 
     mesh() {
-      const gl = this.gl, vao = gl.createVertexArray(), vb = gl.createBuffer(), ib = gl.createBuffer(), s = STRIDE * 4;
+      const gl = this.gl, vao = gl.createVertexArray(), vb = gl.createBuffer(), ib = gl.createBuffer();
       gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
-      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, s, 0);
-      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, s, 12);
-      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, s, 20);
+      gl.enableVertexAttribArray(0); gl.vertexAttribIPointer(0, 4, gl.UNSIGNED_BYTE, 8, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribIPointer(1, 4, gl.UNSIGNED_BYTE, 8, 4);
       gl.bindVertexArray(null);
       return { vao, vb, ib, count: 0, dirty: true };
     }
-    upload(m, { v, ix, maxY }) {
+    upload(m, { v, ix }) {
       const gl = this.gl;
       gl.bindVertexArray(m.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.bufferData(gl.ARRAY_BUFFER, v, gl.DYNAMIC_DRAW);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, ix, gl.DYNAMIC_DRAW);
       gl.bindVertexArray(null);
-      m.count = ix.length; m.maxY = maxY ?? H; m.dirty = false;
+      m.count = ix.length; m.dirty = false;
     }
 
     makeOutline() {
@@ -375,18 +431,37 @@
       return { vao, count: v.length / 3 };
     }
 
-    dirtyAll() { for (const c of this.chunks) c.dirty = true; this.shadowDirty = true; }
-    // かげりは となりのマスにもひびくので、1 マスまわりまで作り直す
-    dirtyAt(x, z) {
-      for (const dx of [-1, 0, 1]) for (const dz of [-1, 0, 1]) {
-        const cx = Math.floor((x + dx) / CH), cz = Math.floor((z + dz) / CH);
-        if (cx >= 0 && cz >= 0 && cx < N && cz < N) this.chunks[cx + cz * N].dirty = true;
+    dirtyAll() { for (const c of this.chunks) c.dirty = true; this.shadowDirty = true; this.shadowForce = true; }
+    // かげりは となりのマスにもひびくので、上下左右 1 マスまわりの 3D チャンクだけ作り直す
+    dirtyAt(x, y, z) {
+      if (z === undefined) {
+        // 旧呼び出し dirtyAt(x, z) 互換
+        z = y;
+        for (let cy = 0; cy < NY; cy++) for (const dx of [-1, 0, 1]) for (const dz of [-1, 0, 1]) {
+          const cx = Math.floor((x + dx) / CH), cz = Math.floor((z + dz) / CH);
+          if (cx >= 0 && cz >= 0 && cx < NX && cz < NZ) this.chunks[cx + NX * (cz + NZ * cy)].dirty = true;
+        }
+        return;
+      }
+      for (const dy of [-1, 0, 1]) {
+        const cy = Math.floor((y + dy) / CH);
+        if (cy < 0 || cy >= NY) continue;
+        for (const dz of [-1, 0, 1]) {
+          const cz = Math.floor((z + dz) / CH);
+          if (cz < 0 || cz >= NZ) continue;
+          for (const dx of [-1, 0, 1]) {
+            const cx = Math.floor((x + dx) / CH);
+            if (cx >= 0 && cx < NX) this.chunks[cx + NX * (cz + NZ * cy)].dirty = true;
+          }
+        }
       }
     }
 
     // ---- こわしたときのかけら ----
     burst([x, y, z], id, count = 22) {
-      const info = KAZU.numbers[id - 1] || KAZU.terrainInfo[id], c = KAZU.art.rgb(info.color).map((v) => v / 255);
+      const info = KAZU.numbers[id - 1] || KAZU.terrainInfo[id] || KAZU.terrainInfo[KAZU.terrain.ROCK];
+      if (!info) return;
+      const c = KAZU.art.rgb(info.color).map((v) => v / 255);
       for (let i = 0; i < count; i++) {
         const k = 0.82 + Math.random() * 0.36;
         this.bits.push({
@@ -399,6 +474,7 @@
     }
     step(dt) {
       this.time += dt;
+      this.shadowTimer += dt;
       for (const b of this.bits) {
         b.life -= dt; b.v[1] -= 14 * dt;
         for (let i = 0; i < 3; i++) {
@@ -412,7 +488,7 @@
     heldMesh(id) {
       if (!this.heldMeshes[id]) {
         const one = { get: (x, y, z) => (x || y || z ? 0 : id), dir: () => 0 }, m = this.mesh();
-        this.upload(m, build(one, 0, 1, 0, 1));
+        this.upload(m, build(one, 0, 1, 0, 1, 0, 1));
         this.heldMeshes[id] = m;
       }
       return this.heldMeshes[id];
@@ -426,24 +502,30 @@
     }
 
     draw(cam) {
-      const gl = this.gl, aspect = this.resize(), P = this.programs, sky = this.sky;
+      const gl = this.gl;
+      if (gl.isContextLost()) return;
+      const aspect = this.resize(), P = this.programs, sky = this.sky;
       let rebuilt = false;
       for (const m of this.chunks) {
         if (!m.dirty) continue;
-        this.upload(m, build(this.world, m.x0, m.x1, m.z0, m.z1));
+        this.upload(m, build(this.world, m.x0, m.x1, m.y0, m.y1, m.z0, m.z1));
         rebuilt = true;
       }
+      if (rebuilt) this.shadowDirty = true;
       gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.depthFunc(gl.LESS);
 
-      if (rebuilt || this.shadowDirty) {
+      // 連続配置時に毎フレーム影を描き直すと重くなるため、0.08秒間隔でスロットルする
+      if (this.shadowForce || (this.shadowDirty && this.shadowTimer >= 0.08)) {
         this.shadowDirty = false;
+        this.shadowForce = false;
+        this.shadowTimer = 0;
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
-        gl.viewport(0, 0, SHADOW, SHADOW); gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.viewport(0, 0, this.shadowSize, this.shadowSize); gl.clear(gl.DEPTH_BUFFER_BIT);
         gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.6, 2.2);
         gl.useProgram(P.depth.p); gl.uniformMatrix4fv(P.depth.u.uVP, false, this.shadowVP);
         for (const m of this.chunks) {
           if (!m.count) continue;
-          gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
+          gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0);
         }
         gl.disable(gl.POLYGON_OFFSET_FILL);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -451,7 +533,7 @@
 
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      const fov = cam.fov * Math.PI / 180, far = Math.max(400, W * 6);
+      const fov = cam.fov * Math.PI / 180, far = Math.max(500, W * 7);
       const proj = perspective(fov, aspect, 0.05, far);
       const { view, right, up, forward } = look(cam.eye, cam.dir), vp = mul(proj, view);
       const planes = extractFrustum(vp);
@@ -463,15 +545,18 @@
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.shadowTex); gl.uniform1i(b.u.uShadow, 1);
       gl.uniformMatrix4fv(b.u.uVP, false, vp); gl.uniformMatrix4fv(b.u.uModel, false, identity);
       gl.uniformMatrix4fv(b.u.uShadowVP, false, this.shadowVP);
-      gl.uniform3fv(b.u.uSun, this.sun); gl.uniform3fv(b.u.uEye, cam.eye); gl.uniform1f(b.u.uUseShadow, 1);
+      gl.uniform3fv(b.u.uSun, this.sun); gl.uniform3fv(b.u.uEye, cam.eye);
+      gl.uniform1f(b.u.uUseShadow, 1); gl.uniform1f(b.u.uShadowSize, this.shadowSize);
       gl.uniform3fv(b.u.uSkyAmb, sky.skyAmb); gl.uniform3fv(b.u.uBounce, sky.bounce);
       gl.uniform3fv(b.u.uSunCol, sky.sunCol); gl.uniform3fv(b.u.uFogCol, sky.fogCol);
-      const fogStart = cam.fogStart ?? Math.max(48, W * 0.85);
+      // 高空に上がったときも下の島が見えやすいよう、高度に応じて霧の開始距離をゆるやかに伸ばす
+      const altBoost = Math.max(0, (cam.eye[1] - KAZU.config.ground) * 0.7);
+      const fogStart = cam.fogStart ?? (Math.max(48, W * 0.85) + altBoost);
       const fogDensity = cam.fogDensity ?? 0.0042;
       gl.uniform2f(b.u.uFog, fogStart, fogDensity);
       for (const m of this.chunks) {
-        if (!m.count || !boxVisible(planes, m.x0, 0, m.z0, m.x1, m.maxY, m.z1)) continue;
-        gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
+        if (!m.count || !boxVisible(planes, m.x0, m.y0, m.z0, m.x1, m.y1, m.z1)) continue;
+        gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0);
       }
 
       // 空（ブロックのないところだけ）
@@ -520,7 +605,7 @@
         gl.uniform3fv(b.u.uSun, norm([-0.35, 0.75, 0.6])); gl.uniform1f(b.u.uUseShadow, 0);
         gl.uniform3fv(b.u.uSkyAmb, day.skyAmb); gl.uniform3fv(b.u.uBounce, day.bounce); gl.uniform3fv(b.u.uSunCol, day.sunCol);
         const m = this.heldMesh(id);
-        gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
+        gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0);
       }
       gl.bindVertexArray(null);
     }

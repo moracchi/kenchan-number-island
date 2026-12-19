@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>けんちゃんのナンバークラフト</title>
-<meta name="claude:search" content="けんちゃんのナンバークラフト。空にうかぶ80×80マスの広い島で、1〜9の動物ブロックを置いたりこわしたりして遊ぶ、一人称のブロック積みゲーム。iPadのタッチ操作（スティック、ドラッグ、タップ、長押し）とPCのマウス・キーボードに対応。ミニマップ・空の切り替え付き。ボクセル、サンドボックス、積み木、知育ゲーム。">
+<meta name="claude:search" content="けんちゃんのナンバークラフト。空にうかぶ80×80マスの広い島で、1〜9の動物ブロックやしぜん・ひかりブロックを置いたりこわしたりして遊ぶ、一人称のブロック積みゲーム。iPadのタッチ操作とPCのマウス・キーボードに対応。座標表示・ミニマップ・おんがくステップ・空の切り替え付き。ボクセル、サンドボックス、積み木、知育ゲーム。">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="ナンバークラフト">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -28,6 +28,11 @@
   #aim { position: absolute; left: 50%; top: 50%; width: 20px; height: 20px; margin: -10px; border: 2.5px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(44, 35, 64, .55), inset 0 0 0 1.5px rgba(44, 35, 64, .55); }
   #aim::after { content: ""; position: absolute; inset: 5.5px; border-radius: 50%; background: #fff; }
   #shelf { position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(620px, calc(100% - 20px)); -webkit-touch-callout: none; touch-action: none; }
+  #palette-tabs { display: flex; justify-content: center; gap: 6px; margin-bottom: 10px; }
+  .pal-tab { padding: 3px 14px 4px; border: 2px solid rgba(255, 248, 234, .85); border-radius: 99px; background: rgba(44, 35, 64, .56); color: var(--cream); font-size: 13px; line-height: 1.35; box-shadow: 0 2px 0 rgba(44, 35, 64, .32); transition: background .13s, color .13s, transform .1s; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  .playing .pal-tab { pointer-events: auto; }
+  .pal-tab.on { background: var(--sun); color: var(--ink); border-color: var(--cream); box-shadow: 0 2px 0 var(--sun-deep); }
+  .pal-tab:active { transform: translateY(1px); }
   #bar { display: grid; grid-template-columns: repeat(9, 1fr); padding: 0 10px; }
   .slot { position: relative; text-align: center; padding-bottom: 5px; transition: transform .13s ease-out; -webkit-touch-callout: none; }
   .slot canvas { display: block; width: 88%; margin: 0 auto -9%; filter: drop-shadow(0 2px 1px rgba(44, 35, 64, .35)); transition: transform .13s ease-out; transform-origin: 50% 90%; }
@@ -35,7 +40,7 @@
   .slot.on canvas { transform: translateY(-10px) scale(1.24); }
   .slot.on b { background: var(--sun); color: var(--ink); }
   #shelf::before { content: ""; position: absolute; z-index: -1; left: 0; right: 0; bottom: 0; height: 37px; border-radius: 9px; background: #6d4830; border-top: 5px solid #a67750; box-shadow: 0 4px 0 #452b1c; }
-  #name { position: absolute; left: 50%; bottom: calc(128px + max(14px, env(safe-area-inset-bottom))); transform: translateX(-50%); padding: 5px 18px; border-radius: 99px; background: var(--cream); font-size: 17px; white-space: nowrap; opacity: 0; transition: opacity .2s; }
+  #name { position: absolute; left: 50%; bottom: calc(164px + max(14px, env(safe-area-inset-bottom))); transform: translateX(-50%); padding: 5px 18px; border-radius: 99px; background: var(--cream); font-size: 17px; white-space: nowrap; opacity: 0; transition: opacity .2s; box-shadow: 0 3px 0 rgba(44, 35, 64, .2); }
   #name b { margin-right: .5em; font-size: 20px; }
   #name.on { opacity: 1; }
   #toast { position: fixed; left: 50%; top: calc(16px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 5; padding: 8px 20px; max-width: calc(100% - 32px); border-radius: 14px; background: var(--ink); color: var(--cream); font-size: 17px; text-align: center; opacity: 0; transition: opacity .2s; pointer-events: none; }
@@ -44,13 +49,20 @@
   #update b { font-weight: normal; }
   #update span { display: block; font-size: 14px; }
 
-  /* ---- ミニマップ＆飛行インジケーター ---- */
+  /* ---- ミニマップ・座標表示・飛行インジケーター ---- */
   #map-wrap { position: absolute; left: calc(16px + env(safe-area-inset-left)); top: calc(16px + env(safe-area-inset-top)); display: grid; justify-items: start; gap: 6px; }
   #map-btn { position: relative; padding: 4px; border: 3px solid var(--cream); border-radius: 14px; background: rgba(44, 35, 64, .32); box-shadow: 0 4px 0 rgba(44, 35, 64, .32); width: 100px; height: 100px; overflow: hidden; transition: width .16s ease-out, height .16s ease-out; touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
   .playing #map-btn { pointer-events: auto; }
   #map-btn.big { width: 176px; height: 176px; }
   #minimap { display: block; width: 100%; height: 100%; border-radius: 9px; image-rendering: pixelated; }
   .map-n { position: absolute; top: 5px; left: 50%; transform: translateX(-50%); padding: 0 6px; border-radius: 99px; background: rgba(44, 35, 64, .65); color: var(--cream); font-size: 11px; line-height: 1.45; pointer-events: none; }
+  #coords { display: inline-flex; align-items: center; gap: 8px; padding: 4px 11px; border: 2px solid rgba(255, 248, 234, .75); border-radius: 12px; background: rgba(44, 35, 64, .72); color: var(--cream); font-size: 14px; line-height: 1.25; font-variant-numeric: tabular-nums; box-shadow: 0 3px 0 rgba(44, 35, 64, .28); }
+  .hide-coords #coords { display: none; }
+  .coord-item { display: inline-flex; align-items: baseline; gap: 3px; }
+  .coord-item b { font-size: 11.5px; font-weight: normal; opacity: .78; }
+  .coord-item i { font-style: normal; min-width: 1.8em; text-align: right; }
+  .coord-item i.high { color: var(--sun); }
+  .coord-dir { padding: 1px 7px; border-radius: 99px; background: rgba(255, 248, 234, .18); font-size: 12px; color: #ffe7a0; }
   #fly-badge { padding: 3px 11px; border-radius: 99px; background: var(--sun); color: var(--ink); font-size: 13px; box-shadow: 0 2px 0 var(--sun-deep); opacity: 0; transform: translateY(-4px); transition: opacity .18s, transform .18s; }
   .playing.flying #fly-badge { opacity: 1; transform: translateY(0); }
 
@@ -78,7 +90,7 @@
   #undo { right: calc(96px + env(safe-area-inset-right)); }
   #ring { position: fixed; left: -58px; top: -58px; width: 116px; height: 116px; border-radius: 50%; background: conic-gradient(var(--sun) calc(var(--p) * 360deg), rgba(255, 248, 234, .55) 0); -webkit-mask: radial-gradient(circle, transparent 46px, #000 47px); mask: radial-gradient(circle, transparent 46px, #000 47px); }
   /* 左右に場所がないとき（縦向きなど）は、たなの上へ */
-  @media (max-width: 1010px) { #stick, #jump, #sneak { --low: calc(136px + env(safe-area-inset-bottom)); } }
+  @media (max-width: 1010px) { #stick, #jump, #sneak { --low: calc(158px + env(safe-area-inset-bottom)); } }
 
   /* ---- タイトル・ひとやすみ ---- */
   #menu { position: fixed; inset: 0; overflow-y: auto; display: grid; justify-items: center; align-content: space-between; gap: 20px; padding: calc(clamp(18px, 5vh, 52px) + env(safe-area-inset-top)) 16px calc(18px + env(safe-area-inset-bottom)); }
@@ -95,7 +107,10 @@
   #start:hover:enabled { background: #ffd54d; }
   #start:active { transform: translateY(5px); box-shadow: 0 2px 0 var(--sun-deep); }
   .sheet { width: min(980px, 100%); padding: 16px 20px 12px; border-radius: 22px; background: var(--cream); box-shadow: 0 6px 0 rgba(44, 35, 64, .25); }
-  #friends { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 4px; }
+  .sheet-tabs { display: flex; justify-content: center; gap: 8px; margin-bottom: 10px; }
+  .sheet-tab { padding: 5px 16px; border: 2px solid #d8c6a3; border-radius: 99px; background: none; font-size: 14px; color: var(--ink-soft); }
+  .sheet-tab.on { background: var(--sun); border-color: var(--sun-deep); color: var(--ink); }
+  #friends, #nature-friends { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 4px; }
   .friend { display: grid; justify-items: center; align-content: start; padding: 6px 2px 8px; border: 0; border-radius: 14px; background: none; line-height: 1.35; }
   .friend:hover { background: var(--cream-2); }
   .friend[aria-pressed=true] { background: #fbe08a; }
@@ -118,13 +133,15 @@
   #fatal { position: fixed; inset: 0; z-index: 9; display: grid; place-content: center; gap: 8px; padding: 24px; background: var(--cream); text-align: center; font-size: 18px; }
   #fatal code { font-size: 13px; color: var(--ink-soft); }
   @media (max-width: 760px) {
-    #friends { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    #friends, #nature-friends { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .friend canvas { width: 54px; }
     #shelf::before { height: 33px; }
     .slot b { font-size: 13px; }
-    #name { bottom: calc(98px + max(14px, env(safe-area-inset-bottom))); }
+    .pal-tab { font-size: 12px; padding: 2px 11px 3px; }
+    #name { bottom: calc(134px + max(14px, env(safe-area-inset-bottom))); }
     #map-btn { width: 82px; height: 82px; }
     #map-btn.big { width: 150px; height: 150px; }
+    #coords { font-size: 12.5px; gap: 6px; padding: 3px 9px; }
   }
   @media (max-height: 640px) { #menu { align-content: start; } }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
@@ -136,11 +153,23 @@
 <div class="hud">
   <div id="map-wrap">
     <button id="map-btn" type="button" aria-label="ミニマップの大きさをかえる"><canvas id="minimap" width="160" height="160"></canvas><span class="map-n" aria-hidden="true">きた</span></button>
+    <div id="coords" aria-label="いまの ばしょ">
+      <span class="coord-item"><b>X</b><i id="cx">40</i></span>
+      <span class="coord-item"><b>Y</b><i id="cy">12</i></span>
+      <span class="coord-item"><b>Z</b><i id="cz">44</i></span>
+      <span id="cdir" class="coord-dir">きた</span>
+    </div>
     <div id="fly-badge" aria-hidden="true">とんでるよ</div>
   </div>
   <div id="aim"></div>
   <div id="name"></div>
-  <div id="shelf"><div id="bar"></div></div>
+  <div id="shelf">
+    <div id="palette-tabs" role="tablist" aria-label="ブロックの しゅるい">
+      <button id="pal-0" class="pal-tab on" type="button" role="tab" aria-selected="true">1〜9 かず</button>
+      <button id="pal-1" class="pal-tab" type="button" role="tab" aria-selected="false">しぜん・ひかり</button>
+    </div>
+    <div id="bar"></div>
+  </div>
   <div id="pad">
     <div id="stick" aria-label="あるく"><div id="knob"></div></div>
     <button id="jump" type="button"><svg viewBox="0 0 24 24"><path d="M5 13l7-7 7 7M12 7v12"/></svg><span>ジャンプ</span><span>うえ</span></button>
@@ -155,15 +184,21 @@
   <h1 aria-label="けんちゃんのナンバークラフト"><span class="who">けんちゃんの</span><div id="tiles" aria-hidden="true"></div></h1>
   <button id="start" type="button">はじめる</button>
   <section class="sheet">
+    <div class="sheet-tabs" role="tablist" aria-label="ブロック いちらん">
+      <button id="menu-pal-0" class="sheet-tab on" type="button" role="tab" aria-selected="true">1〜9 かずの なかま</button>
+      <button id="menu-pal-1" class="sheet-tab" type="button" role="tab" aria-selected="false">しぜん・ひかり ブロック</button>
+    </div>
     <div id="friends"></div>
+    <div id="nature-friends" hidden></div>
     <dl id="touchkeys" class="help">
       <div><dt>ひだりの まる</dt><dd>あるく・つよく たおすと はしる</dd></div>
       <div><dt>ゆびで なぞる</dt><dd>まわりを みる</dd></div>
       <div><dt>トンと さわる</dt><dd>ブロックを おく</dd></div>
       <div><dt>ながく おす</dt><dd>ブロックを こわす</dd></div>
-      <div><dt>したの たな</dt><dd>ブロックを えらぶ</dd></div>
+      <div><dt>したの たな</dt><dd>ブロックを えらぶ・かず／しぜん きりかえ</dd></div>
+      <div><dt>かずブロック</dt><dd>うえを あるくと もっきんが なるよ</dd></div>
       <div><dt>ジャンプ</dt><dd>2かい つづけて おすと とべる</dd></div>
-      <div><dt>ひだりうえの ちず</dt><dd>さわると おおきく なるよ</dd></div>
+      <div><dt>ひだりうえ</dt><dd>ちず（さわると 拡大）と ざひょう</dd></div>
     </dl>
     <dl id="keys" class="help">
       <div><dt>W A S D</dt><dd>あるく（W 2かいで はしる）</dd></div>
@@ -171,18 +206,22 @@
       <div><dt>ひだりクリック</dt><dd>こわす</dd></div>
       <div><dt>みぎクリック</dt><dd>おく</dd></div>
       <div><dt>1〜9・ホイール</dt><dd>ブロックを えらぶ</dd></div>
+      <div><dt>Tab / Q</dt><dd>かず・しぜんブロック きりかえ</dd></div>
       <div><dt>Space</dt><dd>ジャンプ（2かいで とぶ）</dd></div>
       <div><dt>Shift</dt><dd>しゃがむ・おりる</dd></div>
       <div><dt>まんなかクリック</dt><dd>おなじ ブロックを もつ</dd></div>
       <div><dt>Z</dt><dd>ひとつ もどす</dd></div>
+      <div><dt>F3 / C</dt><dd>ざひょうを だす・けす</dd></div>
+      <div><dt>N / M</dt><dd>おんがくステップ / おと きりかえ</dd></div>
       <div><dt>H / T</dt><dd>まんなかへ もどる / そらを かえる</dd></div>
-      <div><dt>M</dt><dd>おとを けす・だす</dd></div>
       <div><dt>E・Esc</dt><dd>ひとやすみ</dd></div>
     </dl>
     <div class="foot">
       <div class="foot-meta"><span id="version"></span><span id="blocks"></span><span id="saved"></span></div>
       <div class="foot-btns">
         <button id="sky" class="quiet" type="button">そら: おひる</button>
+        <button id="coords-btn" class="quiet" type="button">ざひょう: あり</button>
+        <button id="stepmusic-btn" class="quiet" type="button">おんがくステップ: あり</button>
         <button id="sound" class="quiet" type="button">おと あり</button>
         <button id="home" class="quiet" type="button">まんなかへ もどる</button>
         <button id="reset" class="quiet" type="button">しまを さいしょから</button>
